@@ -2,8 +2,9 @@ import { hash as argon2Hash, verify as argon2Verify } from '@node-rs/argon2';
 import config from '../config.js';
 export const PARAMS = {
   1: { memoryCost: 65536, timeCost: 3, parallelism: 1 },
+  2: { memoryCost: 131072, timeCost: 3, parallelism: 1 },
 };
-export const CURRENT_VERSION = 1;
+export const CURRENT_VERSION = 2;
 const MIN_LENGTH = 12;
 const MAX_LENGTH = 256;
 function pepper(password) {
