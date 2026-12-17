@@ -71,6 +71,7 @@ const mailbox = (label) =>
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   BASE_URL: z.string().url(),
+  LEGACY_HOSTS: csv(),
   PORT: z.coerce.number().int().positive().default(3000),
   COOKIE_SECRET: z.string(),
   POLICY_COOKIE_SECRET: z.string(),
@@ -97,6 +98,7 @@ const schema = z.object({
   CLOUDFLARE_D1_API_TOKEN: z.string().optional(),
   RESEND_API_KEY: z.string(),
   RESEND_FROM: mailbox('RESEND_FROM'),
+  RESEND_REPLY_TO: z.union([z.literal(''), mailbox('RESEND_REPLY_TO')]).optional().default(''),
   ADMIN_NOTIFY_TO: mailbox('ADMIN_NOTIFY_TO'),
   TUNNEL_TOKEN: z.string().optional().default(''),
   DISPOSABLE_EMAIL_DOMAINS: csv(),

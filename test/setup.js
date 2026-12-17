@@ -14,5 +14,6 @@ Object.assign(process.env, {
   DATABASE_URL: 'postgres://u:p@localhost:5432/test',
   RESEND_API_KEY: 're_test_key',
   RESEND_FROM: 'Test <t@test.example.com>',
+  RESEND_REPLY_TO: 'Support <support@test.example.com>',
   ADMIN_NOTIFY_TO: 'Admin <admin@test.example.com>',
 });

@@ -70,10 +70,15 @@ export async function sendEmail({ to, subject, text, idempotencyKey, critical = 
   queue.push({ to, subject, text, idempotencyKey });
   return { id: 'queued' };
 }
-async function deliver({ to, subject, text, idempotencyKey }) {
+export function messageBody({ to, subject, text }) {
   const body = { from: config.RESEND_FROM, to: [to], subject, text };
+  if (config.RESEND_REPLY_TO) body.reply_to = [config.RESEND_REPLY_TO];
+  return body;
+}
+async function deliver({ to, subject, text, idempotencyKey }) {
+  const body = messageBody({ to, subject, text });
   if (config.NODE_ENV === 'test') {
-    outbox.push({ to, subject, text });
+    outbox.push({ to, subject, text, replyTo: body.reply_to });
     return { id: 'test-outbox' };
   }
   if (!config.isProd && process.env.MAIL_DEV_LOG === 'true') {

@@ -14,3 +14,8 @@ test('admin action notification uses configured recipient and safe fixed content
 test('admin action notification rejects an unknown work category', () => {
   assert.throws(() => adminActionNeeded('arbitrary_detail', 'admin-unknown-test'));
 });
+test('outgoing mail carries the configured reply-to address', async () => {
+  outbox.length = 0;
+  await adminActionNeeded('content_flag', 'admin-reply-to-test');
+  assert.deepEqual(outbox[0].replyTo, ['Support <support@test.example.com>']);
+});

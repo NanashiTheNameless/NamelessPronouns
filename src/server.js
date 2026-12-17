@@ -8,6 +8,7 @@ import db from './db/index.js';
 import logger from './logger.js';
 import { securityHeaders } from './middleware/security-headers.js';
 import { botDefense } from './middleware/bot-defense.js';
+import { canonicalHost } from './middleware/canonical-host.js';
 import { createCrawlerBanlist, scheduleCrawlerRefresh } from './crawler-banlist.js';
 import { sessionMiddleware, requireAuth, requireApproved } from './middleware/session.js';
 import { policyGate } from './middleware/policy-gate.js';
@@ -64,6 +65,7 @@ export function createApp({ crawlerBanlist = createCrawlerBanlist({
   app.set('views', path.join(root, 'views'));
   app.disable('x-powered-by');
   app.use(securityHeaders);
+  app.use(canonicalHost({ baseUrl: config.BASE_URL, legacyHosts: config.LEGACY_HOSTS }));
   app.locals.crawlerBanlist = crawlerBanlist;
   app.use(botDefense({ ...botOptions, config: botConfig, banlist: crawlerBanlist }));
   app.use((req, res, next) => {
