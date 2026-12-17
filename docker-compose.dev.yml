@@ -70,6 +70,7 @@ services:
       - internal
   cloudflared:
     image: cloudflare/cloudflared:latest
+    pull_policy: always
     profiles:
       - tunnel
     restart: unless-stopped
