@@ -78,7 +78,8 @@ test('refresh scheduling runs at startup and every six hours, handles failure an
 
 test('oversized or poisoned feeds never replace a good snapshot', async () => {
   const seedPath = new URL('../config/crawler-ip-ranges.json', import.meta.url);
-  const list = createCrawlerBanlist({ seedPath, fetcher: async () => new Response('x'.repeat(1_000_001)), warn() {} });
+  const seeded = Math.max(...JSON.parse(readFileSync(seedPath)).feeds.map(feed => feed.fetched_at));
+  const list = createCrawlerBanlist({ seedPath, fetcher: async () => new Response('x'.repeat(1_000_001)), now: () => seeded, warn() {} });
   const before = list.snapshot();
   assert.ok(before.feeds.length > 0);
   await list.refresh();
