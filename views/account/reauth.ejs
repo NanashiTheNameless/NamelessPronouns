@@ -3,11 +3,24 @@
 <head><%- await include('../partials/head', { title }) %></head>
 <body>
   <%- await include('../partials/site-header') %>
+  <% const passkeysOffered = typeof hasPasskeys !== 'undefined' && hasPasskeys; %>
   <main class="container">
     <p class="eyebrow">Security</p>
     <h1>Confirm it is you</h1>
     <p>Confirm your password and second factor to continue.</p>
     <% if (error) { %><p role="alert" class="error"><%= error %></p><% } %>
+
+    <% if (passkeysOffered) { %>
+      <form method="post" action="/account/reauth" data-passkey hidden>
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <input type="hidden" name="next" value="<%= next %>">
+        <input type="hidden" name="passkey_assertion" value="">
+        <p>Use one of your passkeys. It replaces both your password and your second factor.</p>
+        <button type="submit" data-passkey-mode="authenticate" data-passkey-options="/account/reauth/passkey/options" data-passkey-field="passkey_assertion" data-csrf="<%= csrfToken %>">Confirm with a passkey</button>
+        <p class="error" role="status" aria-live="polite" data-passkey-status></p>
+      </form>
+      <p data-passkey hidden>Or confirm with your password and second factor:</p>
+    <% } %>
 
     <form method="post" action="/account/reauth">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
@@ -20,8 +33,13 @@
           <input id="code" name="code" autocomplete="one-time-code" required placeholder="Your 6-digit app code, or one recovery code"></p>
       <% } else { %>
         <p>We sent a confirmation code to your email. Enter it below.</p>
+        <% if (passkeysOffered) { %>
+        <p><label for="code">Email confirmation code or recovery code</label><br>
+          <input id="code" name="code" maxlength="9" spellcheck="false" pattern="[0-9]{6}|[A-Za-z0-9]{4}-[A-Za-z0-9]{4}" data-invalid-message="Enter the 6-digit code, or a recovery code like abcd-2345." autocomplete="one-time-code" required placeholder="The 6-digit code emailed to you, or one recovery code"></p>
+        <% } else { %>
         <p><label for="code">Email confirmation code</label><br>
-          <input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" data-invalid-message="Enter the 6-digit code, digits only." autocomplete="one-time-code" required placeholder="The 6-digit code emailed to you"></p>
+          <input id="code" name="code" maxlength="9" spellcheck="false" pattern="[0-9]{6}|[A-Za-z0-9]{4}-[A-Za-z0-9]{4}" data-invalid-message="Enter the 6-digit code, digits only." autocomplete="one-time-code" required placeholder="The 6-digit code emailed to you"></p>
+        <% } %>
       <% } %>
 
       <button type="submit">Confirm and continue</button>
@@ -37,5 +55,6 @@
     <div class="inline-actions"><a href="/settings">Back to settings</a></div>
   </main>
   <%- await include('../partials/site-footer') %>
+  <% if (passkeysOffered) { %><script src="/static/js/passkeys.js" defer></script><% } %>
 </body>
 </html>
