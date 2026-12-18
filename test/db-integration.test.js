@@ -91,6 +91,18 @@ test('denied signups are purged after a week unless banned or held', { skip }, a
   const fresh = await make('fresh', now - 1000);
   const banned = await make('banned', stale);
   await bans.createBan({ type: 'email', value: banned.email, scope: 'account' });
+  for (const user of [expired, fresh]) {
+    await db.query(
+      `INSERT INTO webauthn_credentials (id, user_id, credential_id, public_key, name, created_at)
+       VALUES (?, ?, ?, 'pk', 'Key', ?)`,
+      [newId(), user.id, `cred-${user.id}`, now],
+    );
+    await db.query(
+      `INSERT INTO webauthn_challenges (id, purpose, user_id, challenge_hash, expires_at, created_at)
+       VALUES (?, 'register', ?, 'hash', ?, ?)`,
+      [newId(), user.id, now + 600000, now],
+    );
+  }
   const summary = await purgeDeniedSignups(now);
   assert.ok(summary.denied_signups_purged >= 1, 'the week-old request was purged');
   assert.ok(summary.denied_signups_retained >= 1, 'the banned request was retained');
@@ -102,6 +114,12 @@ test('denied signups are purged after a week unless banned or held', { skip }, a
   assert.ok(!ids.includes(expired.id), 'the expired denial is gone, freeing the email to re-request');
   assert.ok(ids.includes(fresh.id), 'a recent denial is kept until the week is up');
   assert.ok(ids.includes(banned.id), 'a banned applicant is kept so the ban keeps its subject');
+  for (const table of ['webauthn_credentials', 'webauthn_challenges']) {
+    const left = await db.query(`SELECT user_id FROM ${table} WHERE user_id IN (?, ?)`, [expired.id, fresh.id]);
+    const owners = left.rows.map((row) => row.user_id);
+    assert.ok(!owners.includes(expired.id), `${table} rows of the purged denial are gone`);
+    assert.ok(owners.includes(fresh.id), `${table} rows of a kept denial stay`);
+  }
   await db.query('DELETE FROM users WHERE id IN (?, ?)', [fresh.id, banned.id]);
 });
 test('bans: a keyed signup IP-range hash blocks the whole range without storing the address', { skip }, async () => {

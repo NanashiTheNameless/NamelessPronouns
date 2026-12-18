@@ -41,6 +41,7 @@ test('admin user directory lists ranks and account information without plaintext
       id: 'user-1', email: 'private@example.com', signup_status: 'approved', staff_role: 'administrator',
       twofa_method: 'totp', email_verified_at: 1, created_at: 1, updated_at: 2,
       profile_username: 'Example', profile_display_name: 'Example User', profile_count: 2, active_sessions: 1,
+      passkey_count: 2,
     }],
     page: 1, totalPages: 2, total: 101, user: null, defaultProfileLimit: 5,
     obfuscateEmail: async () => '<span data-email-hidden>Protected email</span>',
@@ -51,6 +52,7 @@ test('admin user directory lists ranks and account information without plaintext
   assert.match(html, /Example User/);
   assert.match(html, /@Example/);
   assert.match(html, /totp 2FA/);
+  assert.match(html, /totp 2FA, 2 passkeys/);
   assert.match(html, /1 active session/);
   assert.match(html, /\/admin\/accounts\/user-1/);
   assert.match(html, /\/admin\/users\?page=2/);
@@ -64,6 +66,7 @@ test('admin user directory marks accounts queued for deletion', async () => {
       id: 'user-1', email: 'private@example.com', signup_status: 'approved', staff_role: 'none',
       twofa_method: 'email', email_verified_at: 1, created_at: 1, updated_at: 2,
       profile_username: 'Example', profile_display_name: 'Example User', profile_count: 1, active_sessions: 0,
+      passkey_count: 0,
       ...overrides,
     }],
     page: 1, totalPages: 1, total: 1, user: null, defaultProfileLimit: 5,
@@ -85,7 +88,7 @@ function accountDetail(overrides = {}) {
       twofa_method: 'email', email_verified_at: 1, requested_profile_username_display: 'Example',
       requested_display_name: 'Example User', requested_at: 1, decided_at: null, decision_note: null,
       decision_reason_public: null, request_note: 'I want a profile for my pronouns.',
-      created_at: 1, updated_at: 2,
+      created_at: 1, updated_at: 2, passkey_count: 0, password_login_disabled: false,
     },
     profiles: [], activeSessions: 0, roles: ['none', 'support', 'moderator', 'administrator', 'owner'],
     signupStatuses: ['pending', 'approved', 'denied', 'terminated'],
@@ -120,6 +123,18 @@ test('admin account page can edit the account state and action the account', asy
   assert.match(html, /action="\/admin\/accounts\/user-1\/revoke-sessions"/);
   assert.match(html, /\/admin\/audit\?subject=user-1/);
   assert.doesNotMatch(html, /private@example\.com/);
+});
+test('admin account page shows the passkey count and passkey-only state', async () => {
+  const path = fileURLToPath(new URL('../views/admin/account-detail.ejs', import.meta.url));
+  const base = accountDetail();
+  const none = await ejs.renderFile(path, base, { async: true });
+  assert.match(none, /<dt>Second factor<\/dt><dd>email, 0 passkeys<\/dd>/);
+  assert.match(none, /<dt>Passkey-only sign-in<\/dt><dd>Off<\/dd>/);
+  const one = await ejs.renderFile(path, accountDetail({
+    account: { ...base.account, twofa_method: 'totp', passkey_count: 1, password_login_disabled: true },
+  }), { async: true });
+  assert.match(one, /<dt>Second factor<\/dt><dd>totp, 1 passkey<\/dd>/);
+  assert.match(one, /<dt>Passkey-only sign-in<\/dt><dd>On<\/dd>/);
 });
 test('admin account page decides pending signups inline with both reasons and ban targets', async () => {
   const html = await ejs.renderFile(

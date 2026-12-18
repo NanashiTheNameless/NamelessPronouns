@@ -138,7 +138,7 @@ export function recoveryLink(to, link, idempotencyKey) {
   return sendEmail({
     to,
     subject: 'Administrative account recovery approved',
-    text: `An Administrator approved a time-limited account recovery:\n\n${link}\n\nThe link expires in 30 minutes and can be used once. It resets the password, removes authenticator 2FA and recovery codes, and signs out every session. If you did not expect this, do not use the link and contact support.`,
+    text: `An Administrator approved a time-limited account recovery:\n\n${link}\n\nThe link expires in 30 minutes and can be used once. It resets the password, removes authenticator 2FA, recovery codes and passkeys, turns off passkey-only sign-in, and signs out every session. If you did not expect this, do not use the link and contact support.`,
     idempotencyKey,
     critical: true,
   });

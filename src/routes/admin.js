@@ -14,6 +14,7 @@ import { normalizeExemptionValue } from '../content-exemptions.js';
 import { createBan, targetHash } from '../bans.js';
 import { roleAtLeast } from '../middleware/staff.js';
 import { EASTER_EGGS } from '../easter-eggs.js';
+import { cleanupStatements } from '../auth/webauthn.js';
 const router = express.Router();
 const LOOKUP_EGGS = new Map([
   ['sudo', 'Nice try. This is not a shell.'],
@@ -162,6 +163,7 @@ router.post(
       },
       { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [suspension.user_id] },
       { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [suspension.user_id] },
+      ...cleanupStatements(suspension.user_id, { credentials: ['terminated', 'banned'].includes(action) }),
     ];
     if (action === 'extended') {
       statements[0].sql = statements[0].sql.replace('active_user_key = NULL', 'active_user_key = ?');

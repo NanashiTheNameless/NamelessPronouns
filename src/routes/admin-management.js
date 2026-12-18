@@ -15,6 +15,7 @@ import { forcePasswordResetForEveryone, notifyPasswordResetMandate } from '../pa
 import logger from '../logger.js';
 import config from '../config.js';
 import { isIP } from 'node:net';
+import { cleanupStatements } from '../auth/webauthn.js';
 const router = express.Router();
 const ROLES = ['none', 'support', 'moderator', 'administrator', 'owner'];
 const SIGNUP_STATUSES = ['pending', 'approved', 'denied', 'terminated'];
@@ -42,6 +43,7 @@ router.get('/admin/users', requireStaff('administrator'), requireFreshAuth(), as
   const { rows } = await db.query(
     `SELECT u.id, u.email, u.signup_status, u.staff_role, u.twofa_method,
             u.email_verified_at, u.profile_limit, u.created_at, u.updated_at,
+            (SELECT COUNT(*) FROM webauthn_credentials wc WHERE wc.user_id = u.id) AS passkey_count,
             (SELECT p.username_display FROM profiles p
               WHERE p.owner_user_id = u.id ORDER BY p.created_at LIMIT 1) AS profile_username,
             (SELECT p.display_name FROM profiles p
@@ -61,7 +63,7 @@ router.get('/admin/users', requireStaff('administrator'), requireFreshAuth(), as
     [Date.now(), USER_PAGE_SIZE, (page - 1) * USER_PAGE_SIZE],
   );
   res.render('admin/users', {
-    title: 'User directory', users: rows, page, totalPages, total,
+    title: 'User directory', users: rows.map((row) => ({ ...row, passkey_count: Number(row.passkey_count || 0) })), page, totalPages, total,
     defaultProfileLimit: config.MAX_PROFILES_PER_USER,
   });
 });
@@ -149,7 +151,8 @@ router.get('/admin/accounts/:id', requireStaff('support'), requireFreshAuth(), a
     db.query(`SELECT id, email, signup_status, staff_role, twofa_method, email_verified_at,
                     requested_profile_username_display, requested_display_name, request_note,
                     requested_at, decided_at, decision_note, decision_reason_public,
-                    signup_ip_prefix_hash, profile_limit, created_at, updated_at
+                    signup_ip_prefix_hash, profile_limit, created_at, updated_at, password_login_disabled,
+                    (SELECT COUNT(*) FROM webauthn_credentials wc WHERE wc.user_id = users.id) AS passkey_count
                FROM users WHERE id = ?`, [req.params.id]),
     db.query(`SELECT COUNT(*) AS count FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?`, [req.params.id, now]),
     db.query(`SELECT p.id, p.username_display, p.published, p.is_primary FROM profiles p
@@ -164,7 +167,12 @@ router.get('/admin/accounts/:id', requireStaff('support'), requireFreshAuth(), a
   ]);
   const row = rows[0];
   if (!row) return fail(res, 404, 'Page not found.');
-  const { signup_ip_prefix_hash: signupIpHash, ...account } = row;
+  const { signup_ip_prefix_hash: signupIpHash, ...rest } = row;
+  const account = {
+    ...rest,
+    passkey_count: Number(rest.passkey_count || 0),
+    password_login_disabled: Number(rest.password_login_disabled || 0) === 1,
+  };
   const canAction = roleAtLeast(req.user.staff_role, 'administrator')
     && account.id !== req.user.id
     && !protectedTarget(req.user, account);
@@ -228,6 +236,7 @@ router.post('/admin/accounts/:id/state', requireStaff('administrator'), requireF
       { sql: 'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', params: [now, target.id] },
       { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [target.id] },
       { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [target.id] },
+      ...cleanupStatements(target.id, { credentials: true }),
       {
         sql: 'UPDATE profiles SET published = 0, updated_at = ? WHERE owner_user_id = ?',
         params: [now, target.id],
@@ -276,6 +285,7 @@ router.post('/admin/accounts/:id/delete', requireStaff('administrator'), require
       { sql: 'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', params: [now, target.id] },
       { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [target.id] },
       { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [target.id] },
+      ...cleanupStatements(target.id),
     ]);
   } catch {
     return fail(res, 409, 'This account already has an active deletion request.');
@@ -455,6 +465,7 @@ router.post('/admin/accounts/:id/revoke-sessions', requireStaff('administrator')
     { sql: 'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', params: [now, target.id] },
     { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [target.id] },
     { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [target.id] },
+    ...cleanupStatements(target.id),
   ]);
   await audit.record({ type: 'account.sessions_emergency_revoked', actorUserId: req.user.id, subjectUserId: target.id, ipHash: ipPrefixHash(req) });
   mail.securityNotice(target.email, 'An Administrator revoked every active session and pending sign-in challenge for your account.').catch(() => {});

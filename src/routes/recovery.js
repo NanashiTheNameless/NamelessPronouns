@@ -10,6 +10,7 @@ import { hashPassword, PasswordPolicyError } from '../auth/password.js';
 import { keyedHash } from '../util/crypto.js';
 import { newId, newToken } from '../util/ids.js';
 import { ipPrefixHash } from '../util/net.js';
+import { cleanupStatements } from '../auth/webauthn.js';
 const router = express.Router();
 const EVIDENCE = new Set(['unverified_intake', 'mailbox_and_offline_record', 'mailbox_and_operator_record', 'owner_emergency']);
 router.get('/admin/recovery', requireStaff('support'), requireFreshAuth(), async (req, res) => {
@@ -217,9 +218,10 @@ router.post('/account/recovery/:token', async (req, res) => {
     { sql: 'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', params: [now, recovery.user_id] },
     { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [recovery.user_id] },
     { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [recovery.user_id] },
+    ...cleanupStatements(recovery.user_id, { credentials: true }),
   ]);
   await audit.record({ type: 'recovery.completed', subjectUserId: recovery.user_id, target: recovery.id, ipHash: ipPrefixHash(req) });
-  mail.securityNotice(recovery.email, 'Administrative recovery was completed. The password was reset, email-code 2FA was selected, and all sessions were signed out.').catch(() => {});
+  mail.securityNotice(recovery.email, 'Administrative recovery was completed. The password was reset, email-code 2FA was selected, all passkeys were removed, passkey-only sign-in was turned off, and all sessions were signed out.').catch(() => {});
   res.render('auth/verified', { title: 'Recovery complete' });
 });
 export default router;
