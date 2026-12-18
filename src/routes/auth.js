@@ -19,6 +19,8 @@ import { unsignValue } from '../util/cookies.js';
 import * as verifyTotp from '../auth/totp.js';
 import * as lc from '../auth/login-challenge.js';
 import { firstProfileStatements } from '../profiles.js';
+import { checkLoginEligibility, accountBanForUser } from '../auth/eligibility.js';
+import { authenticationOptions, verifyAuthentication, parseCeremonyField, countCredentials, cleanupStatements, WebAuthnError } from '../auth/webauthn.js';
 import { TERMS_VERSION, PRIVACY_VERSION } from '../policy.js';
 const router = express.Router();
 router.use(publicPageHeaders);
@@ -39,21 +41,6 @@ router.get('/altcha/challenge', async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
   return res.json(await altcha.createChallenge(req, endpoint));
 });
-async function accountBanForUser(req, userId) {
-  const { rows } = await db.query('SELECT email FROM users WHERE id = ?', [userId]);
-  const ban = await matchAccountBan({ userId, email: rows[0]?.email, ip: clientIp(req) });
-  if (ban) await audit.record({ type: 'ban.login_blocked', subjectUserId: userId, target: ban.id });
-  return ban;
-}
-async function hasActiveContentSuspension(userId) {
-  const { rows } = await db.query(
-    `SELECT id FROM content_suspensions
-      WHERE user_id = ? AND active_user_key = ? AND status IN ('pending', 'extended')
-      LIMIT 1`,
-    [userId, userId],
-  );
-  return rows.length > 0;
-}
 router.get('/signup', (req, res) => {
   res.render('auth/signup', { title: 'Request an account', error: null, values: {} });
 });
@@ -224,6 +211,56 @@ router.post('/forgot-password', async (req, res) => {
   await audit.record({ type: 'account.password_reset_requested', subjectUserId: user.id, ipHash });
   return neutral();
 });
+const RECOVERY_CODE_PATTERN = /^[a-z0-9]{4}-[a-z0-9]{4}$/i;
+const PASSKEY_LOGIN_FAILED = 'Passkey sign-in failed. Try again or use your password.';
+const PENDING_APPROVAL = 'Your account is awaiting approval. You cannot sign in until it has been approved.';
+function slowDown(res) {
+  return res.status(429).render('error', { title: 'Slow down', status: 429, message: 'Too many attempts. Try again later.' });
+}
+function hasPasskeyAssertion(req) {
+  return typeof req.body?.passkey_assertion === 'string' && req.body.passkey_assertion.length > 0;
+}
+async function passkeyVerified(req, res, { purpose, userId = null }) {
+  try {
+    return await verifyAuthentication(req, res, {
+      purpose,
+      userId,
+      response: parseCeremonyField(req.body?.passkey_assertion),
+      ipHash: ipPrefixHash(req),
+      now: Date.now(),
+    });
+  } catch (err) {
+    if (err instanceof WebAuthnError) return null;
+    throw err;
+  }
+}
+async function sendPasskeyOptions(res, { purpose, userId = null }) {
+  try {
+    const publicKey = await authenticationOptions(res, { purpose, userId, now: Date.now() });
+    return res.json({ publicKey });
+  } catch (err) {
+    if (err instanceof WebAuthnError && err.code === 'no_credentials') return res.status(400).json({ error: 'no_credentials' });
+    throw err;
+  }
+}
+async function consumeRecoveryCode(userId, submitted) {
+  const consumed = await db.query(
+    'UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL RETURNING id',
+    [Date.now(), userId, keyedHash(String(submitted).trim().toLowerCase())],
+  );
+  return consumed.rows.length > 0;
+}
+async function hasUnusedRecoveryCodes(userId) {
+  const { rows } = await db.query('SELECT 1 FROM recovery_codes WHERE user_id = ? AND used_at IS NULL LIMIT 1', [userId]);
+  return rows.length > 0;
+}
+async function loadLoginUser(userId) {
+  const { rows } = await db.query(
+    'SELECT id, email, signup_status, email_verified_at, password_login_disabled FROM users WHERE id = ?',
+    [userId],
+  );
+  return rows[0] || null;
+}
 async function passwordResetRecord(token, now = Date.now()) {
   const { rows } = await db.query(
     `SELECT c.id, c.user_id, c.email_code_hash, c.second_code_hash, c.attempts,
@@ -239,14 +276,26 @@ async function passwordResetRecord(token, now = Date.now()) {
 router.get('/forgot-password/:token', async (req, res) => {
   const reset = await passwordResetRecord(req.params.token);
   if (!reset) return res.status(404).render('error', { title: 'Invalid link', status: 404, message: 'This password-reset link is invalid or has expired.' });
-  res.render('auth/password-reset', { title: 'Choose a new password', token: req.params.token, method: reset.twofa_method, error: null });
+  res.render('auth/password-reset', {
+    title: 'Choose a new password', token: req.params.token, method: reset.twofa_method, error: null,
+    hasPasskeys: (await countCredentials(reset.user_id)) > 0,
+  });
+});
+router.post('/forgot-password/:token/passkey/options', async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const limit = await consume('passkey_options_ip', ipPrefixHash(req) || 'unknown');
+  if (!limit.allowed) return res.status(429).json({ error: 'rate_limited' });
+  const reset = await passwordResetRecord(req.params.token);
+  if (!reset) return res.status(400).json({ error: 'invalid_state' });
+  return sendPasskeyOptions(res, { purpose: 'reset', userId: reset.user_id });
 });
 router.post('/forgot-password/:token', async (req, res) => {
   const invalid = () => res.status(400).render('error', { title: 'Invalid link', status: 400, message: 'This password-reset link is invalid or has expired.' });
   const reset = await passwordResetRecord(req.params.token);
   if (!reset) return invalid();
-  const renderError = (error, status = 400) => res.status(status).render('auth/password-reset', {
+  const renderError = async (error, status = 400) => res.status(status).render('auth/password-reset', {
     title: 'Choose a new password', token: req.params.token, method: reset.twofa_method, error,
+    hasPasskeys: (await countCredentials(reset.user_id)) > 0,
   });
   const bumped = await db.query(
     'UPDATE password_reset_challenges SET attempts = attempts + 1 WHERE id = ? AND used = 0 RETURNING attempts',
@@ -268,7 +317,11 @@ router.post('/forgot-password/:token', async (req, res) => {
   const emailOk = safeEqual(keyedHash(String(req.body.email_code || '')), reset.email_code_hash);
   let factorOk = false;
   const submitted = String(req.body.second_factor || '').trim();
-  if (emailOk && reset.twofa_method === 'email') {
+  if (hasPasskeyAssertion(req)) {
+    const passkeyOk = await passkeyVerified(req, res, { purpose: 'reset', userId: reset.user_id });
+    factorOk = emailOk && Boolean(passkeyOk);
+    if (factorOk) await audit.record({ type: 'account.password_reset_passkey_used', subjectUserId: reset.user_id, ipHash: ipPrefixHash(req) });
+  } else if (emailOk && reset.twofa_method === 'email') {
     factorOk = Boolean(reset.second_code_hash) && safeEqual(keyedHash(submitted), reset.second_code_hash);
   } else if (emailOk && reset.totp_confirmed_at && reset.totp_secret_ciphertext) {
     const secret = decrypt(config.TOTP_ENCRYPTION_KEY, reset.totp_secret_ciphertext, reset.totp_secret_nonce);
@@ -276,16 +329,12 @@ router.post('/forgot-password/:token', async (req, res) => {
     const step = verifyTotp.verify(secret, submitted, { lastUsedStep });
     factorOk = step != null && await verifyTotp.recordStep(reset.user_id, step);
   }
-  if (emailOk && !factorOk && reset.twofa_method === 'totp' && /^[a-z0-9]{4}-[a-z0-9]{4}$/i.test(submitted)) {
-    const consumed = await db.query(
-      'UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL RETURNING id',
-      [Date.now(), reset.user_id, keyedHash(submitted.toLowerCase())],
-    );
-    factorOk = consumed.rows.length > 0;
+  if (emailOk && !factorOk && !hasPasskeyAssertion(req) && RECOVERY_CODE_PATTERN.test(submitted)) {
+    factorOk = await consumeRecoveryCode(reset.user_id, submitted);
     if (factorOk) await audit.record({ type: 'account.password_reset_recovery_code_used', subjectUserId: reset.user_id, ipHash: ipPrefixHash(req) });
   }
   if (!emailOk || !factorOk) return renderError('The email code or second factor is incorrect or expired.');
-  if (await accountBanForUser(req, reset.user_id)) return invalid();
+  if (await accountBanForUser(req, { id: reset.user_id, email: reset.email })) return invalid();
   const hashed = await hashPassword(password);
   const now = Date.now();
   const consumed = await db.query(
@@ -301,6 +350,7 @@ router.post('/forgot-password/:token', async (req, res) => {
     { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [reset.user_id] },
     { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [reset.user_id] },
     { sql: 'UPDATE password_reset_challenges SET used = 1 WHERE user_id = ? AND used = 0', params: [reset.user_id] },
+    ...cleanupStatements(reset.user_id),
   ]);
   clearSessionCookie(res);
   await audit.record({ type: 'account.password_reset_completed', subjectUserId: reset.user_id, ipHash: ipPrefixHash(req) });
@@ -314,7 +364,7 @@ router.post('/login', async (req, res) => {
   const generic = () => res.status(401).render('auth/login', { title: 'Sign in', error: 'Incorrect email or password.' });
   const ipHash = ipPrefixHash(req) || 'unknown';
   const ipLimit = await consume('login_ip', ipHash);
-  if (!ipLimit.allowed) return res.status(429).render('error', { title: 'Slow down', status: 429, message: 'Too many attempts. Try again later.' });
+  if (!ipLimit.allowed) return slowDown(res);
   if (!(await altcha.verify(req, 'login', req.body.altcha))) return generic();
   let email;
   try {
@@ -330,20 +380,18 @@ router.post('/login', async (req, res) => {
     return generic();
   }
   const { rows } = await db.query(
-    'SELECT id, email, password_hash, password_hash_version, signup_status, twofa_method, email_verified_at FROM users WHERE email = ?',
+    'SELECT id, email, password_hash, password_hash_version, signup_status, twofa_method, email_verified_at, password_login_disabled FROM users WHERE email = ?',
     [email],
   );
   const user = rows[0];
   const ok = await verifyPassword(String(req.body.password || ''), user ? user.password_hash : await dummyHash());
   if (!user || !ok) return generic();
-  if (user.signup_status === 'pending') {
-    return res.status(403).render('auth/login', {
-      title: 'Sign in',
-      error: 'Your account is awaiting approval. You cannot sign in until it has been approved.',
-    });
+  if (Number(user.password_login_disabled) === 1) return generic();
+  const eligibility = await checkLoginEligibility(req, user);
+  if (!eligibility.allowed) {
+    if (eligibility.reason === 'pending') return res.status(403).render('auth/login', { title: 'Sign in', error: PENDING_APPROVAL });
+    return generic();
   }
-  const eligible = user.signup_status === 'approved' && user.email_verified_at != null;
-  if (!eligible) return generic();
   if (needsRehash(Number(user.password_hash_version))) {
     try {
       const rehashed = await hashPassword(String(req.body.password));
@@ -362,6 +410,40 @@ router.post('/login', async (req, res) => {
   await mail.twofaEmail(user.email, challenge.code, link, `2fa:${challenge.id}`);
   res.redirect('/login/2fa');
 });
+async function twofaLocals(challenge) {
+  return {
+    title: 'Enter your code',
+    method: challenge.method,
+    hasPasskeys: (await countCredentials(challenge.user_id)) > 0,
+    recoveryAllowed: await hasUnusedRecoveryCodes(challenge.user_id),
+  };
+}
+router.post('/login/passkey/options', async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const limit = await consume('passkey_options_ip', ipPrefixHash(req) || 'unknown');
+  if (!limit.allowed) return res.status(429).json({ error: 'rate_limited' });
+  return sendPasskeyOptions(res, { purpose: 'login' });
+});
+router.post('/login/passkey', async (req, res) => {
+  const failed = () => res.status(401).render('auth/login', { title: 'Sign in', error: PASSKEY_LOGIN_FAILED });
+  const ipHash = ipPrefixHash(req) || 'unknown';
+  const limit = await consume('passkey_login_ip', ipHash);
+  if (!limit.allowed) return slowDown(res);
+  const result = await passkeyVerified(req, res, { purpose: 'login' });
+  if (!result) return failed();
+  const user = await loadLoginUser(result.userId);
+  if (!user) return failed();
+  const eligibility = await checkLoginEligibility(req, user);
+  if (!eligibility.allowed) {
+    if (eligibility.reason === 'pending') return res.status(403).render('auth/login', { title: 'Sign in', error: PENDING_APPROVAL });
+    return failed();
+  }
+  await rotateSession(req, res, user.id, { restricted: eligibility.restricted });
+  lc.clearPendingCookie(res);
+  await audit.record({ type: 'login.success_passkey', subjectUserId: user.id, target: result.credentialRowId, ipHash: ipPrefixHash(req) });
+  mail.securityNotice(user.email, 'A new sign-in to your account was completed with a passkey.').catch(() => {});
+  res.redirect(eligibility.next);
+});
 router.get('/login/2fa', async (req, res) => {
   const pending = lc.readPending(req);
   if (!pending) return res.redirect('/login');
@@ -370,7 +452,16 @@ router.get('/login/2fa', async (req, res) => {
     lc.clearPendingCookie(res);
     return res.redirect('/login');
   }
-  res.render('auth/twofa', { title: 'Enter your code', method: challenge.method, error: null });
+  res.render('auth/twofa', { ...(await twofaLocals(challenge)), error: null });
+});
+router.post('/login/2fa/passkey/options', async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const limit = await consume('passkey_options_ip', ipPrefixHash(req) || 'unknown');
+  if (!limit.allowed) return res.status(429).json({ error: 'rate_limited' });
+  const pending = lc.readPending(req);
+  const challenge = pending ? await lc.getActiveChallenge(pending.cid) : null;
+  if (!challenge) return res.status(400).json({ error: 'invalid_state' });
+  return sendPasskeyOptions(res, { purpose: 'second_factor', userId: challenge.user_id });
 });
 router.post('/login/2fa', async (req, res) => {
   const pending = lc.readPending(req);
@@ -386,49 +477,56 @@ router.post('/login/2fa', async (req, res) => {
     lc.clearPendingCookie(res);
     return res.status(429).render('error', { title: 'Too many attempts', status: 429, message: 'Too many attempts. Start signing in again.' });
   }
-  const fail = () => res.status(401).render('auth/twofa', { title: 'Enter your code', method: challenge.method, error: 'Incorrect or expired code.' });
+  const fail = async () => res.status(401).render('auth/twofa', { ...(await twofaLocals(challenge)), error: 'Incorrect or expired code.' });
   let verified = false;
-  if (challenge.method === 'email') {
-    verified = safeEqual(keyedHash(String(req.body.code || '')), challenge.code_hash);
+  let viaPasskey = false;
+  let passkeyRowId = null;
+  const submitted = String(req.body.code || '');
+  if (hasPasskeyAssertion(req)) {
+    const passkeyResult = await passkeyVerified(req, res, { purpose: 'second_factor', userId: challenge.user_id });
+    passkeyRowId = passkeyResult ? passkeyResult.credentialRowId : null;
+    viaPasskey = Boolean(passkeyResult);
+    verified = viaPasskey;
+  } else if (challenge.method === 'email') {
+    verified = safeEqual(keyedHash(submitted), challenge.code_hash);
   } else if (challenge.method === 'totp') {
     const { rows } = await db.query(
       'SELECT totp_secret_ciphertext, totp_secret_nonce, totp_confirmed_at, totp_last_step FROM users WHERE id = ?',
       [challenge.user_id],
     );
     const u = rows[0];
-    const submitted = String(req.body.code || '');
     if (u?.totp_confirmed_at && u.totp_secret_ciphertext) {
-      const { decrypt } = await import('../util/crypto.js');
       const secret = decrypt(config.TOTP_ENCRYPTION_KEY, u.totp_secret_ciphertext, u.totp_secret_nonce);
       const lastUsedStep = u.totp_last_step == null ? null : Number(u.totp_last_step);
       const step = verifyTotp.verify(secret, submitted, { lastUsedStep });
       verified = step != null && (await verifyTotp.recordStep(challenge.user_id, step));
     }
-    if (!verified && /^[a-z0-9]{4}-[a-z0-9]{4}$/i.test(submitted.trim())) {
-      const consumed = await db.query(
-        'UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL RETURNING id',
-        [Date.now(), challenge.user_id, keyedHash(submitted.trim().toLowerCase())],
-      );
-      if (consumed.rows.length > 0) {
-        verified = true;
-        await audit.record({ type: 'login.recovery_code_used', subjectUserId: challenge.user_id, ipHash: ipPrefixHash(req) });
-      }
+  }
+  if (!verified && !hasPasskeyAssertion(req) && RECOVERY_CODE_PATTERN.test(submitted.trim())) {
+    if (await consumeRecoveryCode(challenge.user_id, submitted)) {
+      verified = true;
+      await audit.record({ type: 'login.recovery_code_used', subjectUserId: challenge.user_id, ipHash: ipPrefixHash(req) });
     }
   }
   if (!verified) return fail();
-  if (await accountBanForUser(req, challenge.user_id)) {
+  const user = await loadLoginUser(challenge.user_id);
+  const eligibility = user && Number(user.password_login_disabled) !== 1 ? await checkLoginEligibility(req, user) : { allowed: false };
+  if (!eligibility.allowed) {
     await lc.invalidateChallenge(challenge.id);
     lc.clearPendingCookie(res);
     return fail();
   }
   if (!(await lc.consumeChallenge(challenge.id))) return fail();
-  const restricted = await hasActiveContentSuspension(challenge.user_id);
-  await rotateSession(req, res, challenge.user_id, { restricted });
+  await rotateSession(req, res, user.id, { restricted: eligibility.restricted });
   lc.clearPendingCookie(res);
-  await audit.record({ type: 'login.success', subjectUserId: challenge.user_id, ipHash: ipPrefixHash(req) });
-  const { rows } = await db.query('SELECT email FROM users WHERE id = ?', [challenge.user_id]);
-  if (rows[0]) mail.securityNotice(rows[0].email, 'A new sign-in to your account was completed.').catch(() => {});
-  res.redirect(restricted ? '/account/suspended' : '/dashboard');
+  await audit.record({
+    type: viaPasskey ? 'login.passkey_second_factor' : 'login.success',
+    subjectUserId: user.id,
+    target: viaPasskey ? passkeyRowId : null,
+    ipHash: ipPrefixHash(req),
+  });
+  mail.securityNotice(user.email, 'A new sign-in to your account was completed.').catch(() => {});
+  res.redirect(eligibility.next);
 });
 router.get('/login/2fa/email-link/:token', async (req, res) => {
   const pending = lc.readPending(req);
@@ -440,17 +538,18 @@ router.get('/login/2fa/email-link/:token', async (req, res) => {
   const tokenOk = safeEqual(keyedHash(String(req.params.token || '')), challenge.magic_token_hash);
   const bindingOk = safeEqual(keyedHash(String(pending.b)), challenge.browser_binding_hash);
   if (!tokenOk || !bindingOk) return returnToBrowser();
-  if (await accountBanForUser(req, challenge.user_id)) {
+  const user = await loadLoginUser(challenge.user_id);
+  const eligibility = user && Number(user.password_login_disabled) !== 1 ? await checkLoginEligibility(req, user) : { allowed: false };
+  if (!eligibility.allowed) {
     await lc.invalidateChallenge(challenge.id);
     lc.clearPendingCookie(res);
     return returnToBrowser();
   }
   if (!(await lc.consumeChallenge(challenge.id))) return returnToBrowser();
-  const restricted = await hasActiveContentSuspension(challenge.user_id);
-  await rotateSession(req, res, challenge.user_id, { restricted });
+  await rotateSession(req, res, user.id, { restricted: eligibility.restricted });
   lc.clearPendingCookie(res);
-  await audit.record({ type: 'login.success_magic', subjectUserId: challenge.user_id, ipHash: ipPrefixHash(req) });
-  res.redirect(restricted ? '/account/suspended' : '/dashboard');
+  await audit.record({ type: 'login.success_magic', subjectUserId: user.id, ipHash: ipPrefixHash(req) });
+  res.redirect(eligibility.next);
 });
 router.post('/logout', async (req, res) => {
   const raw = req.cookies?.[SESSION_COOKIE];

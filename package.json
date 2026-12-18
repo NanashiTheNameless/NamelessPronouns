@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@node-rs/argon2": "^2.1.0",
+    "@simplewebauthn/server": "^14.2.1",
     "altcha": "^3.2.1",
     "altcha-lib": "^2.3.2",
     "cookie-parser": "^1.4.7",

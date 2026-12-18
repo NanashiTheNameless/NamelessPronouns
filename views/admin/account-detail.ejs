@@ -10,7 +10,8 @@
       <dt>Email</dt><dd><%- await obfuscateEmail(account.email) %></dd>
       <dt>State</dt><dd><span class="status-badge"><%= account.signup_status %></span></dd>
       <dt>Staff role</dt><dd><%= account.staff_role %></dd>
-      <dt>Second factor</dt><dd><%= account.twofa_method %></dd>
+      <dt>Second factor</dt><dd><%= account.twofa_method %><% const passkeyCount = Number(account.passkey_count || 0); %>, <%= passkeyCount %> passkey<%= passkeyCount === 1 ? '' : 's' %></dd>
+      <dt>Passkey-only sign-in</dt><dd><%= account.password_login_disabled ? 'On' : 'Off' %></dd>
       <dt>Email verified</dt><dd><%= account.email_verified_at ? new Date(Number(account.email_verified_at)).toISOString() : 'Not verified' %></dd>
       <dt>Active sessions</dt><dd><%= activeSessions %></dd>
       <dt>Created</dt><dd><%= new Date(Number(account.created_at)).toISOString() %></dd>
