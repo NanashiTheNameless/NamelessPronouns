@@ -6,9 +6,14 @@ export async function collectUserData(userId, { generatedAt = new Date().toISOSt
             requested_profile_username, requested_profile_username_display,
             requested_display_name, request_note, requested_at, decided_at,
             decided_by, decision_note, staff_role, twofa_method,
-            email_login_disabled, avatar_source, avatar_data_uri, profile_limit,
+            email_login_disabled, password_login_disabled, avatar_source, avatar_data_uri, profile_limit,
             created_at, updated_at
        FROM users WHERE id = ?`,
+    [userId],
+  );
+  const passkeys = await db.query(
+    `SELECT name, created_at, last_used_at, backed_up, device_type
+       FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at, id`,
     [userId],
   );
   const policyAcceptances = await db.query(
@@ -86,6 +91,7 @@ export async function collectUserData(userId, { generatedAt = new Date().toISOSt
     generated_at: generatedAt,
     owned_by: 'you',
     account: account.rows[0] || null,
+    passkeys: passkeys.rows,
     policy_acceptances: policyAcceptances.rows,
     profiles: profiles.rows,
     profile_names: profileNames.rows,
@@ -106,7 +112,9 @@ This archive contains two versions of the same account data:
 - user-friendly/: Plain-text files with readable labels and dates.
 - machine-readable/: JSON files retaining the stored field names and values.
 Machine-readable timestamps are UTC Unix milliseconds unless a field is an ISO
-date string. Authentication secrets, password hashes, one-time token hashes,
+date string. Passkey metadata (name, creation and last-use dates, backup state,
+and device type) is included. Authentication secrets, password hashes, passkey
+credential IDs, passkey public keys, passkey user handles, one-time token hashes,
 sessions, bans, and encrypted moderation evidence are intentionally excluded.
 `;
 }
@@ -120,7 +128,7 @@ function humanLabel(name) {
 function humanValue(key, value) {
   if (value == null) return 'Not provided';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-  if (key === 'published' || key === 'email_login_disabled') {
+  if (['published', 'email_login_disabled', 'password_login_disabled', 'backed_up'].includes(key)) {
     return Number(value) === 1 ? 'Yes' : 'No';
   }
   if (key.endsWith('_at') && /^\d+$/.test(String(value))) {

@@ -20,6 +20,7 @@ export async function forcePasswordResetForEveryone({ reason, actorUserId = null
   await db.batch([
     { sql: "DELETE FROM login_challenges WHERE user_id IN (SELECT id FROM users WHERE signup_status = 'approved')", params: [] },
     { sql: "DELETE FROM reauth_challenges WHERE user_id IN (SELECT id FROM users WHERE signup_status = 'approved')", params: [] },
+    { sql: "DELETE FROM webauthn_challenges WHERE user_id IN (SELECT id FROM users WHERE signup_status = 'approved')", params: [] },
   ]);
   await db.query(
     `INSERT INTO password_reset_mandates (id, reason, created_by, accounts, sessions_revoked, created_at)
