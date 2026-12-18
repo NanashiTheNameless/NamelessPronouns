@@ -177,6 +177,66 @@ test('relaxing the avatar CHECK rebuilds users without losing a row anywhere', a
   assert.equal(counts('profiles'), 0);
   db.close();
 });
+test('the passkey migration adds columns and tables without touching existing accounts', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  await applyThrough(db, '0013_webauthn_passkeys.sql');
+  seedAccount(db);
+  await applyFrom(db, '0013_webauthn_passkeys.sql');
+  const now = Date.now();
+  const counts = (table) => db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c;
+  const users = db.prepare('SELECT id, webauthn_user_handle, password_login_disabled FROM users ORDER BY id').all();
+  assert.equal(users.length, 2);
+  for (const user of users) {
+    assert.equal(user.password_login_disabled, 0, `${user.id} keeps password sign-in`);
+    assert.equal(user.webauthn_user_handle, null, `${user.id} has no handle yet`);
+  }
+  assert.equal(counts('sessions'), 1, 'sessions survive');
+  db.exec("UPDATE users SET webauthn_user_handle = 'handle-a' WHERE id = 'u1'");
+  assert.throws(() => db.exec("UPDATE users SET webauthn_user_handle = 'handle-a' WHERE id = 'admin'"),
+    /UNIQUE constraint failed/, 'two accounts cannot share a handle');
+  db.exec(`INSERT INTO users (id, email, password_hash, password_hash_version, signup_status, staff_role, twofa_method, created_at, updated_at)
+    VALUES ('u2', 'second@example.com', 'hash', 1, 'approved', 'none', 'email', ${now}, ${now})`);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM users WHERE webauthn_user_handle IS NULL').get().c, 2,
+    'many accounts may still lack a handle');
+  const insertCredential = (id, userId, credentialId, deviceType = 'singleDevice') => db.exec(
+    `INSERT INTO webauthn_credentials (id, user_id, credential_id, public_key, device_type, name, created_at)
+      VALUES ('${id}', '${userId}', '${credentialId}', 'pk', '${deviceType}', 'Key', ${now})`,
+  );
+  insertCredential('c1', 'u1', 'cred-1');
+  insertCredential('c2', 'u1', 'cred-2', 'multiDevice');
+  const row = db.prepare("SELECT sign_count, backed_up, transports, last_used_at FROM webauthn_credentials WHERE id = 'c1'").get();
+  assert.deepEqual({ ...row }, { sign_count: 0, backed_up: 0, transports: null, last_used_at: null });
+  assert.equal(db.prepare("SELECT device_type FROM webauthn_credentials WHERE id = 'c1'").get().device_type, 'singleDevice');
+  assert.throws(() => insertCredential('c3', 'u2', 'cred-1'), /UNIQUE constraint failed/, 'credential ids are unique');
+  assert.throws(() => insertCredential('c4', 'u2', 'cred-4', 'tripleDevice'), /CHECK constraint failed/);
+  assert.throws(() => insertCredential('c5', 'nobody', 'cred-5'), /FOREIGN KEY constraint failed/);
+  const insertChallenge = (id, purpose, userId, sessionId) => db.exec(
+    `INSERT INTO webauthn_challenges (id, purpose, user_id, session_id, challenge_hash, expires_at, created_at)
+      VALUES ('${id}', '${purpose}', ${userId ? `'${userId}'` : 'NULL'}, ${sessionId ? `'${sessionId}'` : 'NULL'}, 'h', ${now + 1000}, ${now})`,
+  );
+  for (const purpose of ['register', 'login', 'second_factor', 'reauth', 'reset']) insertChallenge(`ch-${purpose}`, purpose, null, null);
+  assert.throws(() => insertChallenge('ch-bad', 'signup', null, null), /CHECK constraint failed/);
+  assert.equal(db.prepare("SELECT used FROM webauthn_challenges WHERE id = 'ch-login'").get().used, 0);
+  insertChallenge('ch-session', 'reauth', 'u1', 'sess1');
+  insertChallenge('ch-user', 'second_factor', 'u1', null);
+  db.exec("DELETE FROM sessions WHERE id = 'sess1'");
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM webauthn_challenges WHERE id = 'ch-session'").get().c, 0,
+    'a challenge bound to a session goes with it');
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM webauthn_challenges WHERE id = 'ch-user'").get().c, 1);
+  db.exec("DELETE FROM public_username_claims WHERE pending_user_id = 'u1'");
+  db.exec("DELETE FROM users WHERE id = 'u1'");
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM webauthn_credentials WHERE user_id = 'u1'").get().c, 0,
+    'credentials cascade with the account');
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM webauthn_challenges WHERE user_id = 'u1'").get().c, 0,
+    'challenges cascade with the account');
+  assert.equal(counts('webauthn_challenges'), 5, 'unbound challenges are untouched');
+  const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((r) => r.name);
+  for (const index of ['idx_users_webauthn_user_handle', 'idx_webauthn_credentials_user', 'idx_webauthn_challenges_user', 'idx_webauthn_challenges_expires']) {
+    assert.ok(indexes.includes(index), `${index} exists`);
+  }
+  db.close();
+});
 test('one migration file serves both backends through guarded sections', async () => {
   for (const file of await migrationFiles()) {
     assert.match(file, /^\d{4}_[a-z0-9_]+\.sql$/, `${file} needs no backend suffix`);

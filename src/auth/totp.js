@@ -65,8 +65,11 @@ export async function recordStep(userId, step) {
   );
   return rows.length > 0;
 }
+export function issuerName() {
+  return new URL(config.BASE_URL).host || 'NamelessPronouns';
+}
 export function otpauthUrl(secret, accountLabel) {
-  const issuer = encodeURIComponent(new URL(config.BASE_URL).host || 'NamelessPronouns');
+  const issuer = encodeURIComponent(issuerName());
   const label = encodeURIComponent(accountLabel);
   return `otpauth://totp/${issuer}:${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=${DIGITS}&period=${PERIOD}`;
 }
