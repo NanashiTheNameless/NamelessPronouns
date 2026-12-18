@@ -8,11 +8,16 @@ async function fetchUser(userId) {
   const { rows } = await db.query(
     `SELECT id, email, staff_role, signup_status, twofa_method, email_verified_at,
             avatar_source, avatar_data_uri, profile_limit,
-            password_reset_required_at, password_reset_required_reason
+            password_reset_required_at, password_reset_required_reason, password_login_disabled,
+            (SELECT COUNT(*) FROM webauthn_credentials c WHERE c.user_id = users.id) AS passkey_count
        FROM users WHERE id = ?`,
     [userId],
   );
-  return rows[0] || null;
+  const user = rows[0];
+  if (!user) return null;
+  user.password_login_disabled = Number(user.password_login_disabled) || 0;
+  user.passkey_count = Number(user.passkey_count) || 0;
+  return user;
 }
 export function sessionMiddleware() {
   return async (req, res, next) => {
@@ -72,4 +77,9 @@ export function requireFreshAuth(options = {}) {
     const query = new URLSearchParams({ next: safeNextPath(returnTo) }).toString();
     return res.redirect(`/account/reauth?${query}`);
   };
+}
+export function requireFreshAuthJson(req, res, next) {
+  if (req.user && isFresh(req.session)) return next();
+  const query = new URLSearchParams({ next: '/account/security' }).toString();
+  return res.status(401).json({ error: 'reauth_required', redirect: `/account/reauth?${query}` });
 }
