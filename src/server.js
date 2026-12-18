@@ -16,6 +16,7 @@ import { csrfProtection } from './middleware/csrf.js';
 import { restrictedSessionGate } from './middleware/restricted-session.js';
 import { deletionSessionGate } from './middleware/deletion-session.js';
 import { passwordResetGate } from './middleware/password-reset-gate.js';
+import { staffPasskeyGate } from './middleware/staff-passkey-gate.js';
 import { scheduleMaintenance } from './maintenance.js';
 import { scheduleCommunityRefresh } from './email-domains.js';
 import { scheduleMailDrain } from './mail.js';
@@ -266,6 +267,7 @@ export function createApp({ crawlerBanlist = createCrawlerBanlist({
   app.use(restrictedSessionGate());
   app.use(deletionSessionGate());
   app.use(passwordResetGate());
+  app.use(staffPasskeyGate());
   app.use(csrfProtection());
   app.use(consentRoutes);
   app.use(legalRoutes);
