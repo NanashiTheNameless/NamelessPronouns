@@ -59,7 +59,7 @@ export async function createBan({
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       params: [id, type, plaintext, hash, ciphertext, nonce, cidrNetwork, cidrPrefix, scope, reason, createdBy, now, expiresAt],
     },
-    ...(type === 'user' && scope !== 'viewing' ? cleanupStatements(normalized, { credentials: true }) : []),
+    ...(type === 'user' && scope !== 'viewing' && expiresAt == null ? cleanupStatements(normalized, { credentials: true }) : []),
   ]);
   await audit.record({ type: 'ban.created', actorUserId: createdBy, target: `${type}:${hash.slice(0, 12)}`, detail: { scope } });
   return id;

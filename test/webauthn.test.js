@@ -73,10 +73,12 @@ test('parseCeremonyField accepts only bounded JSON credential objects', () => {
 test('cleanupStatements returns batchable statements', () => {
   assert.deepEqual(cleanupStatements('u1'), [{ sql: 'DELETE FROM webauthn_challenges WHERE user_id = ?', params: ['u1'] }]);
   const all = cleanupStatements('u1', { credentials: true });
-  assert.equal(all.length, 3);
-  assert.deepEqual(all.map((s) => s.params), [['u1'], ['u1'], ['u1']]);
+  assert.equal(all.length, 4);
+  assert.deepEqual(all.map((s) => s.params), [['u1'], ['u1'], ['u1'], ['u1', 'u1', 'u1']]);
   assert.match(all[1].sql, /DELETE FROM webauthn_credentials WHERE user_id = \?/);
   assert.match(all[2].sql, /UPDATE users SET password_login_disabled = 0 WHERE id = \?/);
+  assert.match(all[3].sql, /DELETE FROM recovery_codes WHERE user_id = \?/);
+  assert.match(all[3].sql, /twofa_method <> 'totp'/);
 });
 async function softRegister(auth, overrides) {
   const options = await generateRegistrationOptions({

@@ -225,7 +225,7 @@ async function passkeyVerified(req, res, { purpose, userId = null }) {
     return await verifyAuthentication(req, res, {
       purpose,
       userId,
-      response: parseCeremonyField(req.body.passkey_assertion),
+      response: parseCeremonyField(req.body?.passkey_assertion),
       ipHash: ipPrefixHash(req),
       now: Date.now(),
     });
@@ -480,9 +480,12 @@ router.post('/login/2fa', async (req, res) => {
   const fail = async () => res.status(401).render('auth/twofa', { ...(await twofaLocals(challenge)), error: 'Incorrect or expired code.' });
   let verified = false;
   let viaPasskey = false;
+  let passkeyRowId = null;
   const submitted = String(req.body.code || '');
   if (hasPasskeyAssertion(req)) {
-    viaPasskey = Boolean(await passkeyVerified(req, res, { purpose: 'second_factor', userId: challenge.user_id }));
+    const passkeyResult = await passkeyVerified(req, res, { purpose: 'second_factor', userId: challenge.user_id });
+    passkeyRowId = passkeyResult ? passkeyResult.credentialRowId : null;
+    viaPasskey = Boolean(passkeyResult);
     verified = viaPasskey;
   } else if (challenge.method === 'email') {
     verified = safeEqual(keyedHash(submitted), challenge.code_hash);
@@ -516,7 +519,12 @@ router.post('/login/2fa', async (req, res) => {
   if (!(await lc.consumeChallenge(challenge.id))) return fail();
   await rotateSession(req, res, user.id, { restricted: eligibility.restricted });
   lc.clearPendingCookie(res);
-  await audit.record({ type: viaPasskey ? 'login.passkey_second_factor' : 'login.success', subjectUserId: user.id, ipHash: ipPrefixHash(req) });
+  await audit.record({
+    type: viaPasskey ? 'login.passkey_second_factor' : 'login.success',
+    subjectUserId: user.id,
+    target: viaPasskey ? passkeyRowId : null,
+    ipHash: ipPrefixHash(req),
+  });
   mail.securityNotice(user.email, 'A new sign-in to your account was completed.').catch(() => {});
   res.redirect(eligibility.next);
 });
