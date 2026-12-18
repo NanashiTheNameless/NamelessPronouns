@@ -11,6 +11,7 @@ const CLEANUPS = [
   { table: 'email_tokens', column: 'expires_at' },
   { table: 'email_change_requests', column: 'expires_at' },
   { table: 'data_export_tokens', column: 'expires_at' },
+  { table: 'webauthn_challenges', column: 'expires_at' },
 ];
 async function authoredRecordCount(userId) {
   const { rows } = await db.query(
@@ -66,6 +67,8 @@ export async function purgeDeniedSignups(now = Date.now()) {
       { sql: 'DELETE FROM password_reset_challenges WHERE user_id = ?', params: [user.id] },
       { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [user.id] },
       { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [user.id] },
+      { sql: 'DELETE FROM webauthn_challenges WHERE user_id = ?', params: [user.id] },
+      { sql: 'DELETE FROM webauthn_credentials WHERE user_id = ?', params: [user.id] },
       { sql: 'DELETE FROM sessions WHERE user_id = ?', params: [user.id] },
       { sql: 'DELETE FROM policy_acceptances WHERE user_id = ?', params: [user.id] },
       { sql: 'DELETE FROM profiles WHERE owner_user_id = ?', params: [user.id] },
@@ -102,6 +105,8 @@ export async function purgeDeletion(deletion, now = Date.now(), { replacementAct
     { sql: 'DELETE FROM recovery_codes WHERE user_id = ?', params: [deletion.user_id] },
     { sql: 'DELETE FROM login_challenges WHERE user_id = ?', params: [deletion.user_id] },
     { sql: 'DELETE FROM reauth_challenges WHERE user_id = ?', params: [deletion.user_id] },
+    { sql: 'DELETE FROM webauthn_challenges WHERE user_id = ?', params: [deletion.user_id] },
+    { sql: 'DELETE FROM webauthn_credentials WHERE user_id = ?', params: [deletion.user_id] },
     { sql: 'DELETE FROM sessions WHERE user_id = ?', params: [deletion.user_id] },
     { sql: 'DELETE FROM policy_acceptances WHERE user_id = ?', params: [deletion.user_id] },
     { sql: 'DELETE FROM bans WHERE target_type = ? AND target_hash = ?', params: ['user', targetHash('user', deletion.user_id)] },
