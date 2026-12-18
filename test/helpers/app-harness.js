@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import { sha, solveChallenge } from 'altcha/lib';
-const DB_URL = process.env.NP_TEST_DATABASE_URL;
-export const skip = !DB_URL;
+import { createPrivateDatabase } from './private-db.js';
+const SOURCE_DB_URL = process.env.NP_TEST_DATABASE_URL;
+export const skip = !SOURCE_DB_URL;
+const privateDb = SOURCE_DB_URL ? await createPrivateDatabase(SOURCE_DB_URL, 'h') : null;
+const DB_URL = privateDb ? privateDb.url : null;
+let migrated = false;
+let dropped = false;
+async function dropPrivateDb() {
+  if (!privateDb || dropped) return;
+  dropped = true;
+  if (db) await db.close().catch(() => {});
+  await privateDb.drop().catch(() => {});
+}
+if (privateDb) process.once('beforeExit', () => { dropPrivateDb(); });
 const secret = (s) => `${s}${'x'.repeat(Math.max(0, 32 - s.length))}`;
 Object.assign(process.env, {
   NODE_ENV: 'test',
@@ -23,6 +35,10 @@ Object.assign(process.env, {
 export let server, base, db, outbox, ratelimit;
 async function database() {
   if (!db) db = (await import('../../src/db/index.js')).default;
+  if (!migrated) {
+    await (await import('../../src/db/migrate.js')).migrate({ log: () => {} });
+    migrated = true;
+  }
   return db;
 }
 export function jar() {
@@ -162,5 +178,5 @@ export async function stopApp() {
     await closing;
     server = null;
   }
-  if (db) await db.close().catch(() => {});
+  await dropPrivateDb();
 }
