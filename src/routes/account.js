@@ -259,7 +259,7 @@ router.post('/account/reauth', requireApproved, async (req, res) => {
   if (!limit.allowed) {
     return res.status(429).render('error', { title: 'Slow down', status: 429, message: 'Too many attempts. Try again later.' });
   }
-  if (req.body.passkey_assertion !== undefined && req.body.passkey_assertion !== '') {
+  if (req.body?.passkey_assertion !== undefined && req.body.passkey_assertion !== '') {
     const response = webauthn.parseCeremonyField(req.body.passkey_assertion);
     const passkeyFailed = 'Passkey confirmation failed. Try again or use your password.';
     if (!response) return fail(passkeyFailed);
@@ -275,6 +275,7 @@ router.post('/account/reauth', requireApproved, async (req, res) => {
     await audit.record({ type: 'reauth.success_passkey', actorUserId: req.user.id, subjectUserId: req.user.id, ipHash: ipPrefixHash(req) });
     return res.redirect(nextPath);
   }
+  if (req.user.password_login_disabled === 1) return fail('This account uses passkey-only sign-in. Confirm it is you with a passkey.');
   const { rows } = await db.query('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
   if (!(await verifyPassword(String(req.body.password || ''), rows[0].password_hash))) {
     return fail('Incorrect password or code.');
@@ -650,8 +651,9 @@ router.post('/account/security/passkey-only', ...manageChain, async (req, res) =
     if (req.body.confirm !== 'USE PASSKEYS ONLY') return reject('Type USE PASSKEYS ONLY exactly to continue.');
     const result = await webauthn.setPasswordLoginDisabled(req.user.id, true, { now: Date.now() });
     if (result !== 'ok') return reject('Passkey-only sign-in needs at least one passkey and unused recovery codes.');
+    await preserveCurrentSession(req.user.id, req.session.id);
     await audit.record({ type: 'passkey.password_login_disabled', actorUserId: req.user.id, subjectUserId: req.user.id, ipHash: ipPrefixHash(req) });
-    mail.securityNotice(req.user.email, 'Passkey-only sign-in was turned on. Your password can no longer be used to sign in.').catch(() => {});
+    mail.securityNotice(req.user.email, 'Passkey-only sign-in was turned on. Your password can no longer be used to sign in, and other sessions were signed out.').catch(() => {});
     return res.redirect('/account/security');
   }
   if (action === 'disable') {

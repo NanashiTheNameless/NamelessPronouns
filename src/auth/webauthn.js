@@ -301,6 +301,14 @@ export async function renameCredential(userId, id, name) {
   );
   return rows.length > 0;
 }
+function orphanedRecoveryCodesStatement(userId) {
+  return {
+    sql: `DELETE FROM recovery_codes WHERE user_id = ?
+            AND NOT EXISTS (SELECT 1 FROM webauthn_credentials WHERE user_id = ?)
+            AND EXISTS (SELECT 1 FROM users WHERE id = ? AND twofa_method <> 'totp')`,
+    params: [userId, userId, userId],
+  };
+}
 export async function deleteCredential(userId, id, { now = Date.now() } = {}) {
   const results = await db.batch([
     { sql: 'UPDATE users SET updated_at = ? WHERE id = ?', params: [now, userId] },
@@ -310,6 +318,7 @@ export async function deleteCredential(userId, id, { now = Date.now() } = {}) {
               OR (SELECT COUNT(*) FROM webauthn_credentials WHERE user_id = ?) > 1) RETURNING id`,
       params: [id, userId, userId, userId],
     },
+    orphanedRecoveryCodesStatement(userId),
   ]);
   if (results[1].rows.length > 0) return 'deleted';
   const { rows } = await db.query('SELECT id FROM webauthn_credentials WHERE id = ? AND user_id = ?', [id, userId]);
@@ -342,6 +351,7 @@ export function cleanupStatements(userId, { credentials = false } = {}) {
     statements.push(
       { sql: 'DELETE FROM webauthn_credentials WHERE user_id = ?', params: [userId] },
       { sql: 'UPDATE users SET password_login_disabled = 0 WHERE id = ?', params: [userId] },
+      orphanedRecoveryCodesStatement(userId),
     );
   }
   return statements;

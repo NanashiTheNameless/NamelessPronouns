@@ -217,8 +217,16 @@ test('createBan removes passkeys only for user targets', { skip }, async () => {
   assert.deepEqual(await passkeyState(emailTarget.id), { credentials: 1, challenges: 1, passwordLoginDisabled: 1 });
   const userTarget = await makeUser('user-ban');
   await seedPasskeys(userTarget.id);
-  await createBan({ type: 'user', value: userTarget.id, scope: 'account', reason: 'cleanup test', expiresAt: Date.now() + 86400000 });
+  await createBan({ type: 'user', value: userTarget.id, scope: 'account', reason: 'cleanup test' });
   await assertPermanent(userTarget.id);
+  await assertBystanderUntouched();
+});
+test('a time-limited user ban keeps passkeys because it is not permanent', { skip }, async () => {
+  const { createBan } = await import('../src/bans.js');
+  const target = await makeUser('timed-ban');
+  await seedPasskeys(target.id);
+  await createBan({ type: 'user', value: target.id, scope: 'account', reason: 'cleanup test', expiresAt: Date.now() + 86400000 });
+  assert.deepEqual(await passkeyState(target.id), { credentials: 1, challenges: 1, passwordLoginDisabled: 1 });
   await assertBystanderUntouched();
 });
 test('immediate deletion removes passkeys and challenges', { skip }, async () => {
