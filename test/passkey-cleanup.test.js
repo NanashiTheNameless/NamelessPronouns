@@ -193,10 +193,20 @@ test('a user-target ban from ban management removes passkeys', { skip }, async (
   const target = await makeUser('managed-ban');
   await seedPasskeys(target.id);
   const res = await post('/admin/bans', {
-    _csrf: csrf, target_type: 'user', scope: 'viewing', target: target.id, reason: 'Banned by the cleanup test.', confirmation: 'CREATE BAN',
+    _csrf: csrf, target_type: 'user', scope: 'both', target: target.id, reason: 'Banned by the cleanup test.', confirmation: 'CREATE BAN',
   }, ownerJar);
   assert.equal(res.status, 302);
   await assertPermanent(target.id);
+  await assertBystanderUntouched();
+});
+test('a viewing-only user ban keeps passkeys because sign-in is still allowed', { skip }, async () => {
+  const target = await makeUser('viewing-ban');
+  await seedPasskeys(target.id);
+  const res = await post('/admin/bans', {
+    _csrf: csrf, target_type: 'user', scope: 'viewing', target: target.id, reason: 'Banned by the cleanup test.', confirmation: 'CREATE BAN',
+  }, ownerJar);
+  assert.equal(res.status, 302);
+  assert.deepEqual(await passkeyState(target.id), { credentials: 1, challenges: 1, passwordLoginDisabled: 1 });
   await assertBystanderUntouched();
 });
 test('createBan removes passkeys only for user targets', { skip }, async () => {

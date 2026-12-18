@@ -148,7 +148,7 @@ export async function startApp() {
   (await import('../../src/altcha.js'))._reset();
   const { rows } = await db.query('SELECT COUNT(*) AS c FROM users');
   if (Number(rows[0].c) === 0) {
-    await insertUser({ email: `seed-${Date.now()}@seed.example`, password: 'seed-account-Passphrase1!', status: 'approved' });
+    await insertUser({ email: `seed-${uniqueSuffix()}@seed.example`, password: 'seed-account-Passphrase1!', status: 'approved' });
   }
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
