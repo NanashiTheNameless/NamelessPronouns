@@ -3,9 +3,17 @@
 <head><%- await include('../partials/head', { title }) %></head>
 <body>
   <%- await include('../partials/site-header') %>
+  <% const passkeyList = typeof passkeys !== 'undefined' && Array.isArray(passkeys) ? passkeys : null; %>
+  <% const passkeyOnly = typeof passwordLoginDisabled !== 'undefined' && !!passwordLoginDisabled; %>
+  <% const passkeyOnlyAllowed = typeof canEnablePasskeyOnly !== 'undefined' && !!canEnablePasskeyOnly; %>
+  <% const showRecoveryCodes = typeof canRegenerateRecoveryCodes !== 'undefined' ? !!canRegenerateRecoveryCodes : method === 'totp'; %>
+  <% const unusedRecoveryCodes = typeof recoveryCodeCount !== 'undefined' ? recoveryCodeCount : 0; %>
   <main class="container">
     <p class="eyebrow">Settings</p>
     <h1>Security</h1>
+    <% if (typeof passkeyRequired !== 'undefined' && passkeyRequired) { %>
+      <p role="alert" class="warning">Staff accounts must have a passkey. Add a passkey below to continue using the rest of the site.</p>
+    <% } %>
     <% if (error) { %><p role="alert" class="error"><%= error %></p><% } %>
     <p>Current second factor: <strong><%= method === 'totp' ? 'Authenticator app (TOTP)' : 'Email code' %></strong>.</p>
 
@@ -21,8 +29,25 @@
         </section>
       <% } else { %>
         <section class="panel stack">
-          <h2>Authenticator recovery codes</h2>
-          <p><%= recoveryCodeCount %> unused recovery codes remain.</p>
+          <h2>Switch back to email codes</h2>
+          <% if (passkeyList && passkeyList.length > 0) { %>
+            <p>This removes the authenticator secret and signs out your other sessions. Your recovery codes stay, because they also back up your passkeys.</p>
+          <% } else { %>
+            <p>This removes the authenticator secret and every recovery code, and signs out your other sessions.</p>
+          <% } %>
+          <form method="post" action="/account/security/totp/disable">
+            <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+            <label>Type USE EMAIL CODES
+              <input name="confirmation" autocomplete="off" required placeholder="USE EMAIL CODES">
+            </label>
+            <button type="submit" class="danger">Remove TOTP and use email</button>
+          </form>
+        </section>
+      <% } %>
+      <% if (showRecoveryCodes) { %>
+        <section class="panel stack">
+          <h2>Recovery codes</h2>
+          <p><%= unusedRecoveryCodes %> unused recovery codes remain.</p>
           <form method="post" action="/account/security/recovery-codes/regenerate">
             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
             <label>Type REPLACE RECOVERY CODES
@@ -31,16 +56,70 @@
             <button type="submit">Replace recovery codes</button>
           </form>
         </section>
-        <section class="panel stack">
-          <h2>Switch back to email codes</h2>
-          <p>This removes the authenticator secret and every recovery code, and signs out your other sessions.</p>
-          <form method="post" action="/account/security/totp/disable">
+      <% } %>
+      <% if (passkeyList) { %>
+        <section class="panel stack" aria-labelledby="passkeys-h">
+          <h2 id="passkeys-h">Passkeys</h2>
+          <p>A passkey signs you in with your device screen lock or security key instead of your password and code. Passkeys are tied to this site and cannot be phished.</p>
+          <% if (passkeyList.length === 0) { %>
+            <p>You have no passkeys yet.</p>
+          <% } else { %>
+            <% passkeyList.forEach(function (passkey) { %>
+              <div>
+                <p><strong><%= passkey.name %></strong>
+                  <% if (passkey.backedUp || passkey.deviceType === 'multiDevice') { %><span class="status-badge">Synced</span><% } else { %><span class="status-badge">This device only</span><% } %></p>
+                <p class="fineprint">Added <time datetime="<%= new Date(Number(passkey.createdAt)).toISOString() %>"><%= new Date(Number(passkey.createdAt)).toISOString() %></time>; last used <% if (passkey.lastUsedAt != null) { %><time datetime="<%= new Date(Number(passkey.lastUsedAt)).toISOString() %>"><%= new Date(Number(passkey.lastUsedAt)).toISOString() %></time><% } else { %>never<% } %>.</p>
+                <form method="post" action="/account/security/passkeys/<%= passkey.id %>/rename" class="inline-form">
+                  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                  <label>New name for <%= passkey.name %>
+                    <input name="name" maxlength="64" autocomplete="off" required value="<%= passkey.name %>" placeholder="A name that tells you which device or manager holds this passkey">
+                  </label>
+                  <button type="submit" class="secondary">Rename</button>
+                </form>
+                <form method="post" action="/account/security/passkeys/<%= passkey.id %>/delete">
+                  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                  <button type="submit" class="danger" aria-label="Remove the passkey <%= passkey.name %>">Remove passkey</button>
+                </form>
+              </div>
+            <% }); %>
+          <% } %>
+          <form method="post" action="/account/security/passkeys" data-passkey hidden>
             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-            <label>Type USE EMAIL CODES
-              <input name="confirmation" autocomplete="off" required placeholder="USE EMAIL CODES">
+            <input type="hidden" name="passkey_attestation" value="">
+            <label>Passkey name
+              <input name="name" maxlength="64" autocomplete="off" required placeholder="A name for the new passkey, such as the device or password manager">
             </label>
-            <button type="submit" class="danger">Remove TOTP and use email</button>
+            <button type="submit" data-passkey-mode="register" data-passkey-options="/account/security/passkeys/options" data-passkey-field="passkey_attestation" data-csrf="<%= csrfToken %>">Add a passkey</button>
+            <p class="error" role="status" aria-live="polite" data-passkey-status></p>
           </form>
+          <noscript><p class="fineprint">Adding a passkey needs JavaScript and a browser that supports passkeys. You can still rename or remove existing passkeys.</p></noscript>
+        </section>
+        <section class="panel stack" aria-labelledby="passkey-only-h">
+          <h2 id="passkey-only-h">Passkey-only sign-in</h2>
+          <% if (passkeyOnly) { %>
+            <p>Passkey-only sign-in is <strong>on</strong>. Your password cannot be used to sign in. If you lose every passkey, you will need <a href="/recover">account recovery</a>, which removes your passkeys and turns this off.</p>
+            <form method="post" action="/account/security/passkey-only">
+              <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+              <input type="hidden" name="action" value="disable">
+              <button type="submit" class="secondary">Allow password sign-in again</button>
+            </form>
+          <% } else if (passkeyOnlyAllowed) { %>
+            <p>Turn this on to stop your password from being used to sign in. You will sign in only with a passkey. Keep your recovery codes safe.</p>
+            <form method="post" action="/account/security/passkey-only">
+              <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+              <input type="hidden" name="action" value="enable">
+              <label>Type USE PASSKEYS ONLY
+                <input name="confirm" autocomplete="off" required placeholder="USE PASSKEYS ONLY">
+              </label>
+              <button type="submit" class="danger">Use passkeys only</button>
+            </form>
+          <% } else { %>
+            <p>Passkey-only sign-in stops your password from being used to sign in. To turn it on you need at least one passkey and at least one unused recovery code.</p>
+            <ul>
+              <li><%= passkeyList.length > 0 ? 'You have a passkey.' : 'Add a passkey first.' %></li>
+              <li><%= unusedRecoveryCodes > 0 ? 'You have unused recovery codes.' : 'You need unused recovery codes. Replace your recovery codes to get a new set.' %></li>
+            </ul>
+          <% } %>
         </section>
       <% } %>
       <section class="panel stack">
@@ -106,5 +185,6 @@
   </main>
   <%- await include('../partials/site-footer') %>
   <script src="/static/js/common-password.js"></script>
+  <% if (step === 'overview' && passkeyList) { %><script src="/static/js/passkeys.js" defer></script><% } %>
 </body>
 </html>

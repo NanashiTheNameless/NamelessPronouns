@@ -1,0 +1,185 @@
+<!doctype html><html><body>
+<p id="reveal" data-passkey hidden>Passkey UI</p>
+<form id="login" method="post" action="/never" data-passkey-login data-passkey data-passkey-mode="conditional" data-passkey-options="/login/passkey/options" data-passkey-field="passkey_assertion" hidden>
+  <input type="hidden" name="passkey_assertion" value="">
+  <button id="login-button" type="submit" data-passkey-mode="authenticate" data-passkey-options="/login/passkey/options" data-passkey-field="passkey_assertion">Sign in with a passkey</button>
+  <p role="status" aria-live="polite" data-passkey-status></p>
+</form>
+<form id="register" method="post" action="/never" data-passkey hidden>
+  <input type="hidden" name="passkey_attestation" value="">
+  <input name="name" required value="Laptop">
+  <button id="register-button" type="submit" data-passkey-mode="register" data-passkey-options="/register/options" data-passkey-field="passkey_attestation" data-csrf="csrf-token-1">Add a passkey</button>
+  <p role="status" aria-live="polite" data-passkey-status></p>
+</form>
+<form id="limited" method="post" action="/never" data-passkey hidden>
+  <input type="hidden" name="passkey_assertion" value="">
+  <button id="limited-button" type="submit" data-passkey-mode="authenticate" data-passkey-options="/limited/options" data-passkey-field="passkey_assertion">Use a passkey</button>
+  <p role="status" aria-live="polite" data-passkey-status></p>
+</form>
+<form id="reset" method="post" action="/never">
+  <input type="hidden" name="passkey_assertion" value="">
+  <input name="email_code" required value="123456">
+  <input name="second_factor" required data-passkey-optional>
+  <div data-passkey hidden>
+    <button id="reset-button" type="button" data-passkey-mode="authenticate" data-passkey-options="/reset/options" data-passkey-field="passkey_assertion">Use a passkey</button>
+    <p role="status" aria-live="polite" data-passkey-status></p>
+  </div>
+  <button type="submit">Reset</button>
+</form>
+<output id="browser-result">pending</output>
+<script>
+  (async () => {
+    const output = document.querySelector('#browser-result');
+    const absent = location.pathname === '/absent';
+    const bytes = (...values) => new Uint8Array(values).buffer;
+    const list = (buffer) => Array.from(new Uint8Array(buffer));
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const calls = { fetch: [], get: [], create: [], submitted: [], requested: [], conditionalAborted: false };
+    const replies = {
+      '/login/passkey/options': { status: 200, body: { publicKey: { challenge: 'AQID', rpId: '127.0.0.1', allowCredentials: [], userVerification: 'required', timeout: 60000 } } },
+      '/register/options': { status: 200, body: { publicKey: { challenge: 'BAUG', rp: { id: '127.0.0.1', name: 'Test' }, user: { id: 'BwgJ', name: 'a@b.c', displayName: 'a@b.c' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }], excludeCredentials: [{ type: 'public-key', id: 'CgsM', transports: ['internal'] }], authenticatorSelection: { residentKey: 'required', userVerification: 'required' }, attestation: 'none' } } },
+      '/limited/options': { status: 429, body: { error: 'rate_limited' } },
+      '/reset/options': { status: 200, body: { publicKey: { challenge: 'DQ4P', allowCredentials: [{ type: 'public-key', id: 'EBES' }], userVerification: 'required' } } },
+    };
+    const fakeAssertion = () => ({
+      id: 'ExQV', rawId: bytes(19, 20, 21), type: 'public-key', authenticatorAttachment: 'platform',
+      getClientExtensionResults: () => ({}),
+      response: { clientDataJSON: bytes(1), authenticatorData: bytes(2, 3), signature: bytes(4, 5, 6), userHandle: bytes(7) },
+    });
+    const fakeAttestation = () => ({
+      id: 'FhcY', rawId: bytes(22, 23, 24), type: 'public-key', authenticatorAttachment: 'cross-platform',
+      getClientExtensionResults: () => ({ credProps: { rk: true } }),
+      response: { clientDataJSON: bytes(9), attestationObject: bytes(10, 11), getTransports: () => ['usb', 'nfc'] },
+    });
+    if (absent) {
+      delete window.PublicKeyCredential;
+    } else {
+      window.fetch = async (url, init) => {
+        calls.fetch.push({ url, method: init.method, headers: init.headers, body: init.body, credentials: init.credentials });
+        const reply = replies[url];
+        return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
+      };
+      Object.defineProperty(window.PublicKeyCredential, 'isConditionalMediationAvailable', { configurable: true, value: async () => true });
+      Object.defineProperty(navigator, 'credentials', {
+        configurable: true,
+        value: {
+          get: (options) => {
+            calls.get.push({ mediation: options.mediation || null, hasSignal: !!options.signal, challenge: list(options.publicKey.challenge), allow: (options.publicKey.allowCredentials || []).map((item) => list(item.id)) });
+            if (options.mediation === 'conditional') {
+              return new Promise((resolve, reject) => {
+                options.signal.addEventListener('abort', () => {
+                  calls.conditionalAborted = true;
+                  reject(new DOMException('aborted', 'AbortError'));
+                });
+              });
+            }
+            return Promise.resolve(fakeAssertion());
+          },
+          create: (options) => {
+            calls.create.push({ challenge: list(options.publicKey.challenge), userId: list(options.publicKey.user.id), exclude: options.publicKey.excludeCredentials.map((item) => list(item.id)) });
+            return Promise.resolve(fakeAttestation());
+          },
+        },
+      });
+      for (const form of document.querySelectorAll('form')) {
+        form.submit = () => calls.submitted.push(form.id);
+        form.addEventListener('submit', (event) => {
+          if (!event.defaultPrevented) calls.requested.push(form.id);
+          event.preventDefault();
+        });
+      }
+    }
+    try {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = '/static/js/passkeys.js';
+        script.onload = resolve;
+        script.onerror = reject;
+        document.body.append(script);
+      });
+      const api = window.NPPasskeys;
+      const result = { absent, supported: api.supported(), hiddenAfterInit: Array.from(document.querySelectorAll('[data-passkey]')).map((element) => element.hidden) };
+      const roundTrips = [];
+      for (let length = 0; length <= 7; length += 1) {
+        const data = Uint8Array.from({ length }, (_, i) => (i * 97 + 251) % 256);
+        const text = api.base64urlEncode(data);
+        roundTrips.push({ length, text, back: list(api.base64urlDecode(text)).join(',') === Array.from(data).join(','), padded: list(api.base64urlDecode(text + '='.repeat((4 - (text.length % 4)) % 4))).join(',') === Array.from(data).join(',') });
+      }
+      const all = Uint8Array.from({ length: 256 }, (_, i) => i);
+      const allText = api.base64urlEncode(all);
+      const rejects = (value) => { try { api.base64urlDecode(value); return false; } catch { return true; } };
+      result.helpers = {
+        roundTrips,
+        allBytes: list(api.base64urlDecode(allText)).every((value, i) => value === i) && /^[A-Za-z0-9_-]+$/.test(allText),
+        urlSafe: api.base64urlEncode(bytes(0xfb, 0xff)),
+        fromView: api.base64urlEncode(new Uint8Array([0, 1, 2, 3]).subarray(1, 3)),
+        rejects: ['a', 'ab+c', 'ab/c', 'a=bc', 12].map(rejects),
+      };
+      const creationJSON = replies['/register/options'].body.publicKey;
+      const creation = api.decodeCreationOptions(creationJSON);
+      const request = api.decodeRequestOptions(replies['/reset/options'].body.publicKey);
+      const emptyRequest = api.decodeRequestOptions(replies['/login/passkey/options'].body.publicKey);
+      result.options = {
+        creationChallenge: creation.challenge instanceof ArrayBuffer ? list(creation.challenge) : null,
+        creationUser: list(creation.user.id), userName: creation.user.name,
+        exclude: creation.excludeCredentials.map((item) => ({ id: list(item.id), type: item.type, transports: item.transports })),
+        keptFields: creation.rp.name === 'Test' && creation.attestation === 'none' && creation.authenticatorSelection.residentKey === 'required',
+        inputUntouched: creationJSON.challenge === 'BAUG' && creationJSON.user.id === 'BwgJ',
+        requestChallenge: list(request.challenge), allow: request.allowCredentials.map((item) => list(item.id)),
+        emptyAllow: emptyRequest.allowCredentials.length, uv: emptyRequest.userVerification,
+      };
+      if (typeof window.PublicKeyCredential?.parseCreationOptionsFromJSON === 'function') {
+        const native = window.PublicKeyCredential.parseCreationOptionsFromJSON(creationJSON);
+        result.options.matchesNative = list(native.challenge).join() === list(creation.challenge).join() && list(native.user.id).join() === list(creation.user.id).join();
+      }
+      result.serialized = {
+        assertion: api.serializeCredential(fakeAssertion()),
+        attestation: api.serializeCredential(fakeAttestation()),
+        noHandle: api.serializeCredential({ ...fakeAssertion(), response: { ...fakeAssertion().response, userHandle: null } }),
+        viaToJSON: api.credentialToJSON({ toJSON: () => ({ id: 'native' }) }).id,
+      };
+      if (!absent) {
+        await tick();
+        result.conditionalStarted = calls.get.filter((call) => call.mediation === 'conditional').length;
+        document.querySelector('#login-button').click();
+        await tick();
+        result.login = {
+          conditionalAborted: calls.conditionalAborted,
+          modal: calls.get.filter((call) => call.mediation === null).length,
+          submitted: calls.submitted.includes('login'),
+          field: JSON.parse(document.querySelector('#login [name="passkey_assertion"]').value),
+          fetch: calls.fetch.filter((call) => call.url === '/login/passkey/options').map((call) => ({ ...call })),
+        };
+        document.querySelector('#register-button').click();
+        await tick();
+        result.register = {
+          create: calls.create,
+          submitted: calls.submitted.includes('register'),
+          field: JSON.parse(document.querySelector('#register [name="passkey_attestation"]').value),
+          fetch: calls.fetch.find((call) => call.url === '/register/options'),
+        };
+        document.querySelector('#limited-button').click();
+        await tick();
+        result.limited = {
+          status: document.querySelector('#limited [data-passkey-status]').textContent,
+          submitted: calls.submitted.includes('limited'),
+          field: document.querySelector('#limited [name="passkey_assertion"]').value,
+          buttonEnabled: !document.querySelector('#limited-button').disabled,
+        };
+        document.querySelector('#reset-button').click();
+        await tick();
+        result.reset = {
+          requested: calls.requested.includes('reset'),
+          secondFactorDisabled: document.querySelector('#reset [name="second_factor"]').disabled,
+          field: JSON.parse(document.querySelector('#reset [name="passkey_assertion"]').value).id,
+          allow: calls.get.at(-1).allow,
+        };
+      } else {
+        result.fetchCalls = calls.fetch.length;
+      }
+      output.textContent = JSON.stringify(result);
+    } catch (error) {
+      output.textContent = JSON.stringify({ error: String(error && error.stack || error) });
+    }
+  })();
+</script></body></html>
