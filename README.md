@@ -67,6 +67,51 @@ Common-password warnings use the source lists in
 [SecLists](https://github.com/danielmiessler/SecLists). Browsers receive only a
 generated probabilistic hash index, not the source password lists.
 
+## Passkeys
+
+Users can add passkeys (WebAuthn) under Account > Security after confirming it
+is them. Synced passkeys from password managers and platform keychains (Proton
+Pass, iCloud Keychain, Google Password Manager) work, as do hardware security
+keys. A passkey can be used to:
+
+- sign in without a password or second factor, from the "Sign in with a
+  passkey" button or the browser's autofill on `/login`;
+- complete the second step at `/login/2fa` instead of the emailed or TOTP code;
+- act as the second factor when resetting a forgotten password (the emailed
+  reset code is still required);
+- confirm it is you before sensitive account changes.
+
+Passkey sign-in runs the same account checks as password sign-in (bans,
+approval and verification state, content suspensions). The first passkey added
+to an account without unused recovery codes issues a set of recovery codes.
+
+### Passkey-only sign-in
+
+An account with at least one passkey and unused recovery codes can turn on
+passkey-only sign-in by typing `USE PASSKEYS ONLY`. While it is on, password
+sign-in fails exactly like a wrong password, other sessions are signed out when
+it is turned on, re-authentication requires a passkey, and the last passkey
+cannot be removed. A password reset sets a new password but leaves passkey-only
+sign-in on. A user who loses every passkey regains access through
+administrator recovery, which removes all passkeys and turns passkey-only
+sign-in off.
+
+### Requiring passkeys for staff
+
+Set `REQUIRE_PASSKEY_FOR_STAFF=true` to send every staff account without a
+passkey to passkey enrolment after sign-in. Until they add one, staff pages are
+unavailable to them. The default is `false`.
+
+### Changing BASE_URL
+
+Passkeys are bound to the hostname of `BASE_URL` (the WebAuthn relying party
+ID); the relying party ID and expected origin always come from `BASE_URL`, never
+from request headers. **Changing the hostname in `BASE_URL` invalidates every
+registered passkey.** Users would then have to sign in with their password
+(passkey-only accounts need administrator recovery) and register new passkeys.
+`BASE_URL` must also match the exact origin browsers use (scheme, host and
+port), or passkey ceremonies fail.
+
 ## Legal
 
 - [NNCL v1.5](LICENSE.md)
