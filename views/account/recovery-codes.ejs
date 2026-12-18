@@ -6,13 +6,25 @@
   <main class="container">
     <p class="eyebrow">Security</p>
     <h1>Save your recovery codes</h1>
-    <p>These ten one-use codes are shown <strong>once</strong>. Store them somewhere
-       safe. Each can be used once if you lose your authenticator. There is no
-       self-service reset if you lose both.</p>
+    <% if (typeof context !== 'undefined' && context === 'passkey') { %>
+      <p>Your passkey was added. These ten one-use codes are shown <strong>once</strong>.
+         Store them somewhere safe, away from the device that holds your passkey.
+         Each can be used once in place of a second-factor code when you sign in
+         with your password, reset your password, or confirm it is you. You need
+         unused recovery codes before you can turn on passkey-only sign-in.</p>
+    <% } else { %>
+      <p>These ten one-use codes are shown <strong>once</strong>. Store them somewhere
+         safe. Each can be used once if you lose your authenticator. There is no
+         self-service reset if you lose both.</p>
+    <% } %>
     <ul class="recovery-code-list">
       <% codes.forEach(function (c) { %><li><code><%= c %></code></li><% }); %>
     </ul>
-    <p><a href="/dashboard">I have saved these codes</a></p>
+    <% if (typeof context !== 'undefined' && context === 'passkey') { %>
+      <p><a href="/account/security">I have saved these codes</a></p>
+    <% } else { %>
+      <p><a href="/dashboard">I have saved these codes</a></p>
+    <% } %>
   </main>
   <%- await include('../partials/site-footer') %>
 </body>
