@@ -35,6 +35,7 @@
     const list = (buffer) => Array.from(new Uint8Array(buffer));
     const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
     const calls = { fetch: [], get: [], create: [], submitted: [], requested: [], conditionalAborted: false };
+    let hang = null;
     const replies = {
       '/login/passkey/options': { status: 200, body: { publicKey: { challenge: 'AQID', rpId: '127.0.0.1', allowCredentials: [], userVerification: 'required', timeout: 60000 } } },
       '/register/options': { status: 200, body: { publicKey: { challenge: 'BAUG', rp: { id: '127.0.0.1', name: 'Test' }, user: { id: 'BwgJ', name: 'a@b.c', displayName: 'a@b.c' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }], excludeCredentials: [{ type: 'public-key', id: 'CgsM', transports: ['internal'] }], authenticatorSelection: { residentKey: 'required', userVerification: 'required' }, attestation: 'none' } } },
@@ -73,6 +74,7 @@
                 });
               });
             }
+            if (hang) return new Promise((resolve) => { hang.resolve = resolve; });
             return Promise.resolve(fakeAssertion());
           },
           create: (options) => {
@@ -174,6 +176,42 @@
           field: JSON.parse(document.querySelector('#reset [name="passkey_assertion"]').value).id,
           allow: calls.get.at(-1).allow,
         };
+        const loginButton = document.querySelector('#login-button');
+        const loginField = document.querySelector('#login [name="passkey_assertion"]');
+        const loginStatus = document.querySelector('#login [data-passkey-status]');
+        const count = (mediation) => calls.get.filter((call) => call.mediation === mediation).length;
+        const loginSubmits = () => calls.submitted.filter((id) => id === 'login').length;
+        const comeBack = () => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        const modalBefore = count(null);
+        loginField.value = 'used';
+        loginButton.click();
+        await tick();
+        result.stale = { modal: count(null) - modalBefore, id: JSON.parse(loginField.value).id };
+        const conditionalBefore = count('conditional');
+        comeBack();
+        await tick();
+        result.restored = {
+          fields: Array.from(document.querySelectorAll('[name^="passkey_"]')).map((input) => input.value),
+          secondFactorDisabled: document.querySelector('#reset [name="second_factor"]').disabled,
+          conditional: count('conditional') - conditionalBefore,
+        };
+        hang = {};
+        loginButton.click();
+        await tick();
+        const stuck = loginButton.disabled;
+        comeBack();
+        const enabled = !loginButton.disabled;
+        let submits = loginSubmits();
+        hang.resolve(fakeAssertion());
+        await tick();
+        result.stuckThenBack = { stuck, enabled, submits: loginSubmits() - submits, field: loginField.value };
+        loginButton.click();
+        await new Promise((resolve) => setTimeout(resolve, 31000));
+        result.stalled = { enabled: !loginButton.disabled, status: loginStatus.textContent };
+        submits = loginSubmits();
+        hang.resolve(fakeAssertion());
+        await tick();
+        result.stalled.lateSubmits = loginSubmits() - submits;
       } else {
         result.fetchCalls = calls.fetch.length;
       }
