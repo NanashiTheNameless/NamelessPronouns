@@ -51,6 +51,59 @@ test('the gate only acts on staff without a passkey and allows enrolment paths',
   assert.equal(runGate({ staff_role: 'none', passkey_count: 0 }, '/dashboard').passed, true);
   assert.equal(runGate(null, '/admin').passed, true);
 });
+async function followRedirects(cookies, path, limit = 5) {
+  let at = path;
+  for (let hop = 0; hop <= limit; hop += 1) {
+    const res = await get(at, cookies);
+    if (res.status !== 302) return { path: at, status: res.status, text: await res.text() };
+    at = res.headers.get('location');
+  }
+  return assert.fail(`redirect loop starting at ${path}, last sent to ${at}`);
+}
+test('the gate defers to the restricted and pending deletion gates', () => {
+  const user = { staff_role: 'moderator', passkey_count: 0 };
+  const run = (req) => {
+    let redirected = null;
+    let passed = false;
+    staffPasskeyGate()({ user, ...req }, { redirect: (to) => { redirected = to; } }, () => { passed = true; });
+    return { redirected, passed };
+  };
+  assert.equal(run({ path: '/account/suspended', session: { restricted: true } }).passed, true);
+  assert.equal(run({ path: '/account/content-flags', session: { restricted: true } }).passed, true);
+  assert.equal(run({ path: '/account/deletion', session: { restricted: false }, deletionRequest: { id: 'del-1' } }).passed, true);
+  assert.equal(run({ path: '/account/deletion', session: { restricted: false }, deletionRequest: null }).redirected, '/account/security?passkey_required=1');
+});
+test('restricted staff without a passkey reach the review flow but no staff pages', { skip }, async () => {
+  const staff = await signedIn('gate-restricted', 'administrator');
+  await harness.db.query('UPDATE sessions SET restricted = 1 WHERE user_id = ?', [staff.id]);
+  for (const path of ['/account/security', '/dashboard', '/admin', '/account/suspended']) {
+    const landed = await followRedirects(staff.cookies, path);
+    assert.deepEqual([landed.path, landed.status], ['/account/suspended', 200], path);
+  }
+  assert.equal((await get('/account/content-flags', staff.cookies)).status, 200);
+  await harness.db.query('UPDATE sessions SET restricted = 0 WHERE user_id = ?', [staff.id]);
+  assert.equal((await get('/admin', staff.cookies)).headers.get('location'), '/account/security?passkey_required=1');
+});
+test('staff without a passkey can cancel a pending deletion and are then gated again', { skip }, async () => {
+  const staff = await signedIn('gate-deletion', 'administrator');
+  const { newId } = await import('../src/util/ids.js');
+  const now = Date.now();
+  await harness.db.query(
+    `INSERT INTO deletion_requests (id, user_id, active_user_key, status, requested_at, purge_after)
+     VALUES (?, ?, ?, 'pending', ?, ?)`,
+    [newId(), staff.id, staff.id, now, now + 86400000],
+  );
+  for (const path of ['/account/security', '/dashboard', '/admin', '/account/deletion']) {
+    const landed = await followRedirects(staff.cookies, path);
+    assert.deepEqual([landed.path, landed.status], ['/account/deletion', 200], path);
+  }
+  await freshen(staff.cookies, staff.email, staff.password, '/account/deletion');
+  const { text } = await followRedirects(staff.cookies, '/account/deletion');
+  await post('/account/deletion/cancel', { _csrf: csrfFrom(text), confirmation: 'CANCEL DELETION' }, staff.cookies);
+  const { rows } = await harness.db.query('SELECT status FROM deletion_requests WHERE user_id = ?', [staff.id]);
+  assert.equal(rows[0].status, 'cancelled');
+  assert.equal((await get('/dashboard', staff.cookies)).headers.get('location'), '/account/security?passkey_required=1');
+});
 test('staff without a passkey must enrol before reaching staff routes', { skip }, async () => {
   const staff = await signedIn('gate-staff', 'administrator');
   let res = await get('/admin', staff.cookies);
