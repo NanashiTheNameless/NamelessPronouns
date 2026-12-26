@@ -12,6 +12,7 @@ export function staffPasskeyRequired(user) {
 export function staffPasskeyGate() {
   return (req, res, next) => {
     if (!staffPasskeyRequired(req.user)) return next();
+    if (req.session?.restricted || req.deletionRequest) return next();
     if (ALLOWED_EXACT.has(req.path) || ALLOWED_PREFIX.some((prefix) => req.path.startsWith(prefix))) return next();
     return res.redirect('/account/security?passkey_required=1');
   };
