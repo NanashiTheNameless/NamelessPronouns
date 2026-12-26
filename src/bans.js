@@ -4,6 +4,7 @@ import { hmac, encrypt } from './util/crypto.js';
 import { ipInCidr, ipPrefix } from './util/net.js';
 import { newId } from './util/ids.js';
 import audit from './audit.js';
+import { cleanupStatements } from './auth/webauthn.js';
 const TARGET_TYPES = ['user', 'email', 'domain', 'ip', 'cidr'];
 const SENSITIVE = new Set(['email', 'ip', 'cidr']);
 function normalize(type, value) {
@@ -50,13 +51,16 @@ export async function createBan({
     cidrPrefix = Number(prefix);
     if (!Number.isInteger(cidrPrefix)) throw new Error('CIDR ban requires network/prefix');
   }
-  await db.query(
-    `INSERT INTO bans
-       (id, target_type, target_value, target_hash, target_ciphertext, target_nonce,
-        cidr_network, cidr_prefix, scope, reason, created_by, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, type, plaintext, hash, ciphertext, nonce, cidrNetwork, cidrPrefix, scope, reason, createdBy, now, expiresAt],
-  );
+  await db.batch([
+    {
+      sql: `INSERT INTO bans
+         (id, target_type, target_value, target_hash, target_ciphertext, target_nonce,
+          cidr_network, cidr_prefix, scope, reason, created_by, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [id, type, plaintext, hash, ciphertext, nonce, cidrNetwork, cidrPrefix, scope, reason, createdBy, now, expiresAt],
+    },
+    ...(type === 'user' && scope !== 'viewing' && expiresAt == null ? cleanupStatements(normalized, { credentials: true }) : []),
+  ]);
   await audit.record({ type: 'ban.created', actorUserId: createdBy, target: `${type}:${hash.slice(0, 12)}`, detail: { scope } });
   return id;
 }

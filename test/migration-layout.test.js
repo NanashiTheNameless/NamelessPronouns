@@ -20,6 +20,7 @@ test('the init schema stays consolidated and later migrations are additive', asy
     '0010_forced_password_resets.sql',
     '0011_libravatar_avatar_source.sql',
     '0012_formally_opinion.sql',
+    '0013_webauthn_passkeys.sql',
   ]);
   const sql = await readFile(new URL('../db/migrations/0001_init.sql', import.meta.url), 'utf8');
   assert.doesNotMatch(sql, /\bALTER\s+TABLE\b/i);

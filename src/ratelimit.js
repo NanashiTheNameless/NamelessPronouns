@@ -14,6 +14,10 @@ export const POLICIES = {
   profile_delete: { max: 3, window: 24 * HOUR },
   forced_password_change: { max: 10, window: 15 * MIN },
   altcha_challenge: { max: 120, window: HOUR },
+  passkey_options_ip: { max: 30, window: 15 * MIN },
+  passkey_login_ip: { max: 10, window: 15 * MIN },
+  passkey_options_user: { max: 30, window: 15 * MIN },
+  passkey_manage: { max: 20, window: HOUR },
 };
 const counters = new Map();
 function sweep(now) {

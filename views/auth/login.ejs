@@ -10,14 +10,21 @@
     <% if (error) { %><p role="alert" class="error"><%= error %></p><% } %>
     <form method="post" action="/login">
       <p><label for="email">Email</label><br>
-        <input id="email" name="email" type="email" autocomplete="email" required placeholder="The address on your account"></p>
+        <input id="email" name="email" type="email" autocomplete="username webauthn" required placeholder="The address on your account"></p>
       <p><label for="password">Password</label><br>
         <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="Your account password"></p>
       <%- await include('../partials/altcha-field', { altchaEndpoint: 'login' }) %>
       <button type="submit">Continue</button>
     </form>
+    <form method="post" action="/login/passkey" data-passkey-login data-passkey data-passkey-mode="conditional" data-passkey-options="/login/passkey/options" data-passkey-field="passkey_assertion" hidden>
+      <input type="hidden" name="passkey_assertion" value="">
+      <p class="fineprint">Or sign in with a passkey saved on this device or your password manager. A passkey replaces both your password and your second factor.</p>
+      <button type="submit" class="secondary" data-passkey-mode="authenticate" data-passkey-options="/login/passkey/options" data-passkey-field="passkey_assertion">Sign in with a passkey</button>
+      <p class="error" role="status" aria-live="polite" data-passkey-status></p>
+    </form>
     <div class="inline-actions"><a href="/forgot-password">Forgot password?</a><a href="/signup">Request an account</a><a href="/recover">Lost 2FA?</a></div>
   </main>
   <%- await include('../partials/site-footer') %>
+  <script src="/static/js/passkeys.js" defer></script>
 </body>
 </html>

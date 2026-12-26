@@ -407,6 +407,11 @@ function suspensionStatements({ userId, saveHash, suspensionId, now }) {
               AND EXISTS (SELECT 1 FROM content_suspensions WHERE id = ?)`,
       params: [userId, suspensionId],
     },
+    {
+      sql: `DELETE FROM webauthn_challenges WHERE user_id = ?
+              AND EXISTS (SELECT 1 FROM content_suspensions WHERE id = ?)`,
+      params: [userId, suspensionId],
+    },
   ];
 }
 function acceptedSaveStatements(profileId, userId, values, now) {

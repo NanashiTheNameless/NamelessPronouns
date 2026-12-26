@@ -1514,6 +1514,18 @@ test('Administrator recovery resets credentials and authentication state once', 
     'INSERT INTO recovery_codes (id, user_id, code_hash, created_at) VALUES (?, ?, ?, ?)',
     [newId(), userId, keyedHash('beef-cafe'), Date.now()],
   );
+  const passkeyRowId = newId();
+  await db.query(
+    `INSERT INTO webauthn_credentials (id, user_id, credential_id, public_key, sign_count, backed_up, device_type, name, created_at)
+     VALUES (?, ?, ?, ?, 0, 1, 'multiDevice', 'Recovery test key', ?)`,
+    [passkeyRowId, userId, `cred-${suffix}`, `pk-${suffix}`, Date.now()],
+  );
+  await db.query(
+    `INSERT INTO webauthn_challenges (id, purpose, user_id, challenge_hash, expires_at, created_at)
+     VALUES (?, 'second_factor', ?, ?, ?, ?)`,
+    [newId(), userId, keyedHash(`challenge-${suffix}`), Date.now() + 600000, Date.now()],
+  );
+  await db.query('UPDATE users SET password_login_disabled = 1 WHERE id = ?', [userId]);
   const admin = jar();
   await loginAs(admin, adminEmail, adminPassword);
   let res = await get('/account/reauth?next=/admin/recovery', admin);
@@ -1540,19 +1552,27 @@ test('Administrator recovery resets credentials and authentication state once', 
   assert.equal(res.status, 302);
   const recoveryMail = outbox.find((m) => m.to === email && /recovery approved/i.test(m.subject));
   assert.ok(recoveryMail);
+  assert.match(recoveryMail.text, /recovery codes and passkeys, turns off passkey-only sign-in/);
   const resetPath = /https:\/\/test\.example\.com([^\s]+)/.exec(recoveryMail.text)[1];
   const resetBrowser = jar();
   await get('/consent', resetBrowser);
   await post('/consent', { policies: 'on', age18: 'on', next: resetPath }, resetBrowser);
   res = await get(resetPath, resetBrowser);
   assert.equal(res.status, 200);
+  assert.match(await res.text(), /recovery codes and passkeys, turns off passkey-only sign-in/);
   res = await post(resetPath, { password: newPassword, confirm_password: newPassword }, resetBrowser);
   assert.equal(res.status, 200);
   const recovered = (await db.query(
-    'SELECT twofa_method, totp_secret_ciphertext FROM users WHERE id = ?', [userId],
+    'SELECT twofa_method, totp_secret_ciphertext, password_login_disabled FROM users WHERE id = ?', [userId],
   )).rows[0];
   assert.equal(recovered.twofa_method, 'email');
   assert.equal(recovered.totp_secret_ciphertext, null);
+  assert.equal(Number(recovered.password_login_disabled), 0, 'passkey-only sign-in is turned off');
+  assert.equal(Number((await db.query('SELECT COUNT(*) AS count FROM webauthn_credentials WHERE user_id = ?', [userId])).rows[0].count), 0);
+  assert.equal(Number((await db.query('SELECT COUNT(*) AS count FROM webauthn_challenges WHERE user_id = ?', [userId])).rows[0].count), 0);
+  const securityNotice = outbox.find((m) => m.to === email && /Administrative recovery was completed/.test(m.text));
+  assert.ok(securityNotice);
+  assert.match(securityNotice.text, /all passkeys were removed, passkey-only sign-in was turned off/);
   assert.equal(Number((await db.query('SELECT COUNT(*) AS count FROM recovery_codes WHERE user_id = ?', [userId])).rows[0].count), 0);
   assert.equal((await db.query('SELECT status, active_user_key FROM recovery_cases WHERE id = ?', [recovery.id])).rows[0].status, 'completed');
   assert.equal((await get('/dashboard', targetSession)).headers.get('location'), '/login');
@@ -1665,11 +1685,57 @@ test('account export is emailed only, with a renewable download window', { skip 
   csrf = /name="_csrf" value="([^"]+)"/.exec(await res.text())[1];
   res = await post('/account/export/download', { _csrf: csrf }, cookies);
   assert.equal(res.status, 404, 'the direct-download endpoint is gone');
-  const { collectUserData } = await import('../src/data-export.js');
+  const { newId: exportNewId } = await import('../src/util/ids.js');
+  const passkeyCredentialId = `export-credential-id-${suffix}`;
+  const passkeyPublicKey = `export-public-key-${suffix}`;
+  const passkeyUserHandle = `export-user-handle-${suffix}`;
+  await db.query('UPDATE users SET webauthn_user_handle = ? WHERE id = ?', [passkeyUserHandle, userId]);
+  await db.query(
+    `INSERT INTO webauthn_credentials (id, user_id, credential_id, public_key, sign_count, transports, backed_up, device_type, name, created_at, last_used_at)
+     VALUES (?, ?, ?, ?, 7, '["internal"]', 1, 'multiDevice', 'Export test key', ?, ?)`,
+    [exportNewId(), userId, passkeyCredentialId, passkeyPublicKey, Date.now() - 1000, Date.now()],
+  );
+  const { collectUserData, buildExportZip } = await import('../src/data-export.js');
   const collected = await collectUserData(userId);
   assert.equal(collected.account.email, email);
-  for (const forbidden of ['password_hash', 'password_hash_version', 'totp_secret_ciphertext', 'totp_secret_nonce', 'totp_key_version', 'totp_last_step']) {
+  for (const forbidden of ['password_hash', 'password_hash_version', 'totp_secret_ciphertext', 'totp_secret_nonce', 'totp_key_version', 'totp_last_step', 'webauthn_user_handle']) {
     assert.equal(Object.hasOwn(collected.account, forbidden), false, `${forbidden} is excluded`);
+  }
+  assert.equal(Number(collected.account.password_login_disabled), 0);
+  assert.equal(collected.passkeys.length, 1);
+  for (const passkey of collected.passkeys) {
+    assert.deepEqual(Object.keys(passkey).sort(), ['backed_up', 'created_at', 'device_type', 'last_used_at', 'name']);
+  }
+  assert.equal(collected.passkeys[0].name, 'Export test key');
+  {
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { spawnSync } = await import('node:child_process');
+    const zip = buildExportZip(collected);
+    const chunks = [];
+    const done = new Promise((resolve, reject) => {
+      zip.outputStream.on('data', (chunk) => chunks.push(chunk));
+      zip.outputStream.once('end', resolve);
+      zip.outputStream.once('error', reject);
+    });
+    zip.end();
+    await done;
+    const dir = await mkdtemp(join(tmpdir(), 'nameless-export-passkeys-'));
+    try {
+      const zipPath = join(dir, 'export.zip');
+      await writeFile(zipPath, Buffer.concat(chunks));
+      const text = spawnSync('unzip', ['-p', zipPath], { encoding: 'utf8' });
+      assert.equal(text.status, 0, text.stderr);
+      assert.match(text.stdout, /Export test key/);
+      assert.match(text.stdout, /Backed Up: Yes/);
+      assert.match(text.stdout, /Password Login Disabled: No/);
+      for (const secret of [passkeyCredentialId, passkeyPublicKey, passkeyUserHandle]) {
+        assert.equal(text.stdout.includes(secret), false, 'the export never contains passkey secrets or identifiers');
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
   outbox.length = 0;
   res = await post('/account/export/link', { _csrf: csrf }, cookies);
@@ -1715,6 +1781,7 @@ test('account export is emailed only, with a renewable download window', { skip 
   const blockedPath = /\/account\/export\/download\/[A-Za-z0-9_-]+/.exec(blockedMail.text)[0];
   const { createBan } = await import('../src/bans.js');
   await createBan({ type: 'user', value: userId, scope: 'account', reason: 'test' });
+  assert.equal(Number((await db.query('SELECT COUNT(*) AS count FROM webauthn_credentials WHERE user_id = ?', [userId])).rows[0].count), 0, 'a user ban removes passkeys');
   res = await get(blockedPath, capabilityBrowser);
   assert.equal(res.status, 404);
   assert.doesNotMatch(await res.text(), /ban/i);

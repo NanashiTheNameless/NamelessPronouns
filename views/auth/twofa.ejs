@@ -3,6 +3,8 @@
 <head><%- await include('../partials/head', { title }) %></head>
 <body>
   <%- await include('../partials/site-header') %>
+  <% const passkeysOffered = typeof hasPasskeys !== 'undefined' && hasPasskeys; %>
+  <% const recoveryOffered = typeof recoveryAllowed !== 'undefined' && recoveryAllowed; %>
   <main class="container">
     <p class="eyebrow">Second factor</p>
     <h1>Enter your code</h1>
@@ -11,13 +13,30 @@
     <% } else { %>
       <p>Enter the six-digit code from your authenticator app.</p>
     <% } %>
+    <% if (recoveryOffered) { %>
+      <p class="fineprint">If you cannot get a code, enter one of your unused recovery codes instead, such as <code>abcd-2345</code>. Each recovery code works once.</p>
+    <% } %>
     <% if (error) { %><p role="alert" class="error"><%= error %></p><% } %>
     <form method="post" action="/login/2fa">
+      <% if (recoveryOffered) { %>
+      <p><label for="code">Code or recovery code</label><br>
+        <input id="code" name="code" autocomplete="one-time-code" maxlength="9" spellcheck="false" pattern="[0-9]{6}|[A-Za-z0-9]{4}-[A-Za-z0-9]{4}" data-invalid-message="Enter the 6-digit code, or a recovery code like abcd-2345." required placeholder="The 6-digit code from your authenticator app or email, or one recovery code"></p>
+      <% } else { %>
       <p><label for="code">Code</label><br>
         <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" data-invalid-message="Enter the 6-digit code, digits only." required placeholder="The 6-digit code from your authenticator app or email"></p>
+      <% } %>
       <button type="submit">Verify</button>
     </form>
+    <% if (passkeysOffered) { %>
+      <form method="post" action="/login/2fa" data-passkey hidden>
+        <input type="hidden" name="passkey_assertion" value="">
+        <p class="fineprint">Or confirm with one of your passkeys instead of a code.</p>
+        <button type="submit" class="secondary" data-passkey-mode="authenticate" data-passkey-options="/login/2fa/passkey/options" data-passkey-field="passkey_assertion">Use a passkey instead</button>
+        <p class="error" role="status" aria-live="polite" data-passkey-status></p>
+      </form>
+    <% } %>
   </main>
   <%- await include('../partials/site-footer') %>
+  <% if (passkeysOffered) { %><script src="/static/js/passkeys.js" defer></script><% } %>
 </body>
 </html>
