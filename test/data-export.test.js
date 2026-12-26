@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { buildExportZip, exportFilename } from '../src/data-export.js';
+import { buildExportZip, exportFilename, formatUserFriendlyDataset } from '../src/data-export.js';
 async function zipBuffer(data) {
   const zip = buildExportZip(data);
   const chunks = [];
@@ -74,4 +74,31 @@ test('account export filename includes UTC date and Unix time', () => {
     'NamelessPronouns-2026.08.09-1786278896.zip',
   );
   assert.throws(() => exportFilename('invalid'), /valid date/);
+});
+test('passkey metadata and passkey-only state render as readable values', () => {
+  const passkeys = formatUserFriendlyDataset('passkeys', [
+    { name: 'Laptop', created_at: 1702592000000, last_used_at: null, backed_up: 1, device_type: 'multiDevice' },
+    { name: 'Key', created_at: 1702592000000, last_used_at: 1702592000000, backed_up: 0, device_type: 'singleDevice' },
+  ]);
+  assert.match(passkeys, /^Passkeys\n========/);
+  assert.match(passkeys, /Name: Laptop\nCreated At: 2023-12-14T22:13:20\.000Z \(1702592000000\)\nLast Used At: Not provided\nBacked Up: Yes\nDevice Type: multiDevice/);
+  assert.match(passkeys, /Backed Up: No\nDevice Type: singleDevice/);
+  assert.match(formatUserFriendlyDataset('account', { password_login_disabled: 1 }), /Password Login Disabled: Yes/);
+  assert.match(formatUserFriendlyDataset('account', { password_login_disabled: 0 }), /Password Login Disabled: No/);
+});
+test('export README names passkey metadata as included and passkey secrets as excluded', async () => {
+  const archive = await zipBuffer({ generated_at: '2026-08-09T12:34:56.000Z', passkeys: [] });
+  const dir = await mkdtemp(join(tmpdir(), 'nameless-export-test-'));
+  const path = join(dir, 'export.zip');
+  try {
+    await writeFile(path, archive);
+    const readme = spawnSync('unzip', ['-p', path, 'README.txt'], { encoding: 'utf8' });
+    assert.equal(readme.status, 0, readme.stderr);
+    const text = readme.stdout.replace(/\s+/g, ' ');
+    assert.match(text, /Passkey metadata \(name, creation and last-use dates, backup state, and device type\) is included\./);
+    assert.match(text, /passkey credential IDs, passkey public keys, passkey user handles/);
+    assert.match(text, /intentionally excluded/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
