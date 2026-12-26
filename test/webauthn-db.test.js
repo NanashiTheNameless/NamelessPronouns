@@ -55,6 +55,7 @@ async function addRecoveryCode(userId, { used = false } = {}) {
 async function register(auth, user, { sessionId, name = 'My key', overrides, b = browser() } = {}) {
   const sid = sessionId ?? await newSession(user.id);
   const options = await wa.registrationOptions(b.res, { user, sessionId: sid });
+  assert.deepEqual(options.pubKeyCredParams.map((param) => param.alg), [-7, -257], 'only broadly supported algorithms are offered');
   const response = auth.register(options, overrides);
   const result = await wa.verifyRegistration(b.req, b.res, { user, sessionId: sid, response, name });
   return { options, response, result, sessionId: sid };
