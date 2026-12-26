@@ -84,6 +84,30 @@ test('restricted staff without a passkey reach the review flow but no staff page
   await harness.db.query('UPDATE sessions SET restricted = 0 WHERE user_id = ?', [staff.id]);
   assert.equal((await get('/admin', staff.cookies)).headers.get('location'), '/account/security?passkey_required=1');
 });
+test('a restricted session with a pending deletion lands on the restriction notice', { skip }, async () => {
+  const { newId } = await import('../src/util/ids.js');
+  for (const role of ['none', 'administrator']) {
+    const user = await signedIn(`gate-both-${role}`, role);
+    const now = Date.now();
+    const purgeAfter = now + 86400000;
+    await harness.db.query('UPDATE sessions SET restricted = 1 WHERE user_id = ?', [user.id]);
+    assert.doesNotMatch((await followRedirects(user.cookies, '/account/suspended')).text, /scheduled for deletion/);
+    await harness.db.query(
+      `INSERT INTO deletion_requests (id, user_id, active_user_key, status, requested_at, purge_after)
+       VALUES (?, ?, ?, 'pending', ?, ?)`,
+      [newId(), user.id, user.id, now, purgeAfter],
+    );
+    for (const path of ['/dashboard', '/admin', '/account/deletion', '/account/security', '/account/suspended']) {
+      const landed = await followRedirects(user.cookies, path);
+      assert.deepEqual([landed.path, landed.status], ['/account/suspended', 200], `${role} ${path}`);
+      assert.ok(landed.text.includes(new Date(purgeAfter).toISOString()), 'the purge date is shown');
+    }
+    assert.equal((await get('/account/content-flags', user.cookies)).status, 200);
+    await harness.db.query('UPDATE sessions SET restricted = 0 WHERE user_id = ?', [user.id]);
+    const landed = await followRedirects(user.cookies, '/dashboard');
+    assert.deepEqual([landed.path, landed.status], ['/account/deletion', 200], role);
+  }
+});
 test('staff without a passkey can cancel a pending deletion and are then gated again', { skip }, async () => {
   const staff = await signedIn('gate-deletion', 'administrator');
   const { newId } = await import('../src/util/ids.js');

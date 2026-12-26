@@ -296,7 +296,10 @@ export function createApp({ crawlerBanlist = createCrawlerBanlist({
       usernameHoldDays: Math.round(USERNAME_HOLD_MS / 86400000),
     });
   });
-  app.get('/account/suspended', requireAuth, (req, res) => res.render('account/suspended', { title: 'Account restricted' }));
+  app.get('/account/suspended', requireAuth, (req, res) => res.render('account/suspended', {
+    title: 'Account restricted',
+    purgeAt: req.deletionRequest ? new Date(Number(req.deletionRequest.purge_after)).toISOString() : null,
+  }));
   app.use((req, res) => res.status(404).render('error', { title: 'Not found', status: 404, message: 'Page not found.' }));
   app.use((err, req, res, next) => {
     logger.error('unhandled error', { error: err.message });

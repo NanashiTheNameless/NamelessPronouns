@@ -8,6 +8,11 @@
     <h1>Account restricted</h1>
     <p>Your account access is limited pending staff review. You can read this notice,
        review flag categories, and submit a review request.</p>
+    <% if (purgeAt) { %>
+      <p>This account is also scheduled for deletion, no earlier than <%= purgeAt %>.
+         You cannot cancel that here while access is limited. <a href="/contact">Contact us</a>
+         before then if you want to keep the account.</p>
+    <% } %>
     <p><a class="button secondary" href="/account/content-flags">Review content flags</a></p>
     <form method="post" action="/logout">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
