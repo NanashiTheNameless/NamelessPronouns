@@ -5,7 +5,7 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse,
 } from '@simplewebauthn/server';
-import { isoBase64URL } from '@simplewebauthn/server/helpers';
+import { COSEALG, isoBase64URL } from '@simplewebauthn/server/helpers';
 import db from '../db/index.js';
 import config from '../config.js';
 import { newId } from '../util/ids.js';
@@ -17,6 +17,9 @@ export const CHALLENGE_COOKIE = 'np_wa';
 export const CHALLENGE_TTL_MS = 10 * 60 * 1000;
 export const PURPOSES = ['register', 'login', 'second_factor', 'reauth', 'reset'];
 export const MAX_FIELD_BYTES = 16384;
+// Some password managers create EdDSA or ML-DSA passkeys that they cannot sign
+// in with, so offer only algorithms with broad support.
+const REGISTRATION_ALGORITHMS = [COSEALG.ES256, COSEALG.RS256];
 const AUTH_PURPOSES = ['login', 'second_factor', 'reauth', 'reset'];
 const TRANSPORTS = new Set(['ble', 'cable', 'hybrid', 'internal', 'nfc', 'smart-card', 'usb']);
 export class WebAuthnError extends Error {
@@ -149,6 +152,7 @@ export async function registrationOptions(res, { user, sessionId, now = Date.now
     userDisplayName: user.email,
     userID: isoBase64URL.toBuffer(handle),
     attestationType: 'none',
+    supportedAlgorithmIDs: REGISTRATION_ALGORITHMS,
     excludeCredentials: await credentialDescriptors(user.id),
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   });
@@ -170,6 +174,7 @@ export async function verifyRegistration(req, res, { user, sessionId, response, 
       expectedOrigin: origin,
       expectedRPID: rpID,
       requireUserVerification: true,
+      supportedAlgorithmIDs: REGISTRATION_ALGORITHMS,
     });
   } catch {
     throw new WebAuthnError('verification_failed');

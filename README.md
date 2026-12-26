@@ -85,6 +85,11 @@ Passkey sign-in runs the same account checks as password sign-in (bans,
 approval and verification state, content suspensions). The first passkey added
 to an account without unused recovery codes issues a set of recovery codes.
 
+New passkeys use ES256 or RS256. Earlier versions also offered newer algorithms,
+and Proton Pass could create a passkey it was then unable to sign in with
+(`AuthenticatorError(38)`). Remove such a passkey from both the account and the
+password manager, then add it again.
+
 ### Passkey-only sign-in
 
 An account with at least one passkey and unused recovery codes can turn on
