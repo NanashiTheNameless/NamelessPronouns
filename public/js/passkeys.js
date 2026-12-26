@@ -1,4 +1,5 @@
 (() => {
+  const STALL_MS = 30000;
   const MESSAGES = {
     rate_limited: 'Too many passkey attempts. Wait a few minutes and try again.',
     no_credentials: 'No passkey is registered for this account. Use another method.',
@@ -6,6 +7,7 @@
     cancelled: 'The passkey request was cancelled or timed out. Try again or use another method.',
     duplicate: 'This device already holds a passkey for your account.',
     unavailable: 'Passkeys are not available right now. Try again or use another method.',
+    stalled: 'Your browser has not finished the passkey request. Try again or use another method.',
   };
 
   function toBytes(value) {
@@ -181,7 +183,9 @@
   }
 
   let conditional = null;
+  let attempt = 0;
   let busy = false;
+  let submitted = false;
 
   function abortConditional() {
     if (conditional) {
@@ -196,6 +200,7 @@
 
   function finish(element, form, field, credential) {
     field.value = JSON.stringify(credentialToJSON(credential));
+    submitted = true;
     say(element, '');
     const optional = optionalFields(form);
     optional.forEach((input) => { input.disabled = true; });
@@ -206,6 +211,11 @@
     }
   }
 
+  function release(element) {
+    busy = false;
+    if ('disabled' in element) element.disabled = false;
+  }
+
   async function ceremony(element) {
     if (busy) return;
     const form = formFor(element);
@@ -214,25 +224,38 @@
     const mode = element.dataset.passkeyMode || 'authenticate';
     if (!form || !field || !url) return;
     abortConditional();
+    attempt += 1;
+    const current = attempt;
+    field.value = '';
     busy = true;
     if ('disabled' in element) element.disabled = true;
     say(element, '');
+    // A browser can leave the request pending forever. Allow a retry, but still
+    // accept a late answer because a slow prompt may still be open.
+    const stall = setTimeout(() => {
+      if (current !== attempt) return;
+      release(element);
+      say(element, MESSAGES.stalled);
+    }, STALL_MS);
     try {
       const json = await fetchOptions(url, element.dataset.csrf);
+      if (current !== attempt) return;
       const credential = mode === 'register'
         ? await navigator.credentials.create({ publicKey: parseCreationOptions(json) })
         : await navigator.credentials.get({ publicKey: parseRequestOptions(json) });
+      if (current !== attempt) return;
       if (!credential) throw new PasskeyProblem('unavailable');
       finish(element, form, field, credential);
     } catch (error) {
+      if (current !== attempt) return;
       if (error instanceof PasskeyProblem && error.code === 'reauth_required' && error.redirect) {
         window.location.assign(error.redirect);
         return;
       }
       say(element, messageFor(error, mode));
     } finally {
-      busy = false;
-      if ('disabled' in element) element.disabled = false;
+      clearTimeout(stall);
+      if (current === attempt) release(element);
     }
   }
 
@@ -281,11 +304,36 @@
     return valid;
   }
 
+  function starters() {
+    return document.querySelectorAll('[data-passkey-options][data-passkey-field]');
+  }
+
+  // Browsers can bring a page back with used responses and disabled controls.
+  function restore(event) {
+    if (event.persisted) {
+      attempt += 1;
+      busy = false;
+      submitted = false;
+      abortConditional();
+    } else if (busy || submitted) {
+      return;
+    }
+    starters().forEach((element) => {
+      const form = formFor(element);
+      const field = fieldFor(element, form);
+      if (field) field.value = '';
+      if (form) optionalFields(form).forEach((input) => { input.disabled = false; });
+      if ('disabled' in element) element.disabled = false;
+      say(element, '');
+      if (event.persisted && element.dataset.passkeyMode === 'conditional') startConditional(element);
+    });
+  }
+
   function init() {
     if (!supported()) return;
     document.querySelectorAll('[data-passkey][hidden]').forEach((element) => element.removeAttribute('hidden'));
-    const starters = document.querySelectorAll('[data-passkey-options][data-passkey-field]');
-    starters.forEach((element) => {
+    window.addEventListener('pageshow', restore);
+    starters().forEach((element) => {
       const mode = element.dataset.passkeyMode || 'authenticate';
       if (mode === 'conditional') {
         startConditional(element);
@@ -296,8 +344,6 @@
       if (!form) return;
       if (element.type === 'submit') {
         form.addEventListener('submit', (event) => {
-          const field = fieldFor(element, form);
-          if (field && field.value) return;
           event.preventDefault();
           ceremony(element);
         });

@@ -41,7 +41,7 @@ async function runHarness(route) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
-    return (await dumpHarness(['--virtual-time-budget=5000', '--dump-dom', `http://127.0.0.1:${server.address().port}${route}`])).result;
+    return (await dumpHarness(['--virtual-time-budget=40000', '--dump-dom', `http://127.0.0.1:${server.address().port}${route}`])).result;
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -122,6 +122,15 @@ test('passkey helpers convert options and credentials and drive each ceremony in
   assert.equal(result.reset.secondFactorDisabled, true, 'the replaced code field is not sent');
   assert.equal(result.reset.field, 'ExQV');
   assert.deepEqual(result.reset.allow, [[16, 17, 18]]);
+
+  assert.deepEqual(result.stale, { modal: 1, id: 'ExQV' }, 'a used response never replaces a new request');
+  assert.ok(result.restored.fields.length > 0 && result.restored.fields.every((value) => value === ''), 'a restored page drops used responses');
+  assert.equal(result.restored.secondFactorDisabled, false, 'a restored page accepts the code field again');
+  assert.equal(result.restored.conditional, 1, 'a restored page restarts autofill');
+  assert.deepEqual(result.stuckThenBack, { stuck: true, enabled: true, submits: 0, field: '' }, 'an abandoned request cannot lock or submit a restored page');
+  assert.deepEqual(result.stalled, {
+    enabled: true, status: 'Your browser has not finished the passkey request. Try again or use another method.', lateSubmits: 1,
+  }, 'a hung request can be retried and a late answer still counts');
 });
 
 test('passkey UI stays hidden when the browser has no WebAuthn', async (t) => {
